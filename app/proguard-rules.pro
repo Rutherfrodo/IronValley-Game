@@ -1,0 +1,1 @@
+# Brak dodatkowych regul
