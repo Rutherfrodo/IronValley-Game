@@ -249,7 +249,8 @@ class Particle(
     val color: Int,
     val gravityScale: Float = 1f,
     val fadeOut: Boolean = true,
-    val isGlow: Boolean = false
+    val isGlow: Boolean = false,
+    val isSmoke: Boolean = false
 )
 
 class Shockwave(
