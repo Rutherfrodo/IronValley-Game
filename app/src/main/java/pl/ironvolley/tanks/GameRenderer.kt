@@ -2,7 +2,6 @@ package pl.ironvolley.tanks
 
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
@@ -12,7 +11,6 @@ import android.graphics.Shader
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.sin
 
 class GameRenderer {
@@ -23,12 +21,9 @@ class GameRenderer {
         textAlign = Paint.Align.CENTER
         isFakeBoldText = true
     }
-    private val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
-    }
     private val hillPath = Path()
     private val trailPath = Path()
+    private val blastPath = Path()
     private val tmpRect = RectF()
     private var cachedSkyBiome: BiomeTheme? = null
     private var cachedSkyH: Float = 0f
@@ -77,7 +72,6 @@ class GameRenderer {
         val theme = engine.activeBiome
         val cam = computeCamera(engine, viewW, viewH, hudH)
 
-        // 1. Rich sky backdrop (screen space)
         if (cachedSkyBiome != theme || abs(cachedSkyH - cam.playH) > 2f) {
             cachedSkyBiome = theme
             cachedSkyH = cam.playH
@@ -96,50 +90,34 @@ class GameRenderer {
         drawSkyDetails(canvas, engine, theme, viewW, cam.playH)
         drawParallaxHills(canvas, engine, theme, viewW, cam.playH)
 
-        // 2. World space rendering
         canvas.save()
         canvas.clipRect(0f, 0f, viewW, viewH)
         canvas.translate(cam.offsetX, cam.offsetY)
         canvas.scale(cam.scale, cam.scale)
 
-        // Draw destructible terrain bitmap
         canvas.drawBitmap(engine.terrain.bitmap, 0f, 0f, null)
-
-        // Subtle atmospheric horizon glow behind lower world edge
         drawWorldBorderGlow(canvas, engine, theme)
 
-        // Aim trajectory preview dots (for active human tank)
         if (engine.screen == AppScreen.PLAYING && engine.phase == TurnPhase.AIMING) {
-            engine.activeTank()?.let { drawAimPreview(canvas, engine, it) }
+            engine.activeTank()?.let { if (!it.isBot) drawAimPreview(canvas, engine, it) }
         }
 
-        // Fire pools
         drawFirePools(canvas, engine)
 
-        // Parachute crates
         for (c in engine.crates) {
             if (c.alive) drawCrate(canvas, c, engine.globalTime)
         }
 
-        // Tanks
         val activeId = engine.activeTank()?.id ?: -1
         for (t in engine.tanks) {
             if (t.alive) drawTank(canvas, t, t.id == activeId && engine.screen == AppScreen.PLAYING, engine.globalTime)
         }
 
-        // Orbital Beams
         for (b in engine.beams) drawBeam(canvas, b)
-
-        // Black Holes
         for (bh in engine.blackHoles) drawBlackHole(canvas, bh, engine.globalTime)
-
-        // Projectiles & trails
         for (p in engine.projectiles) drawProjectile(canvas, p)
-
-        // Lightning arcs
         for (l in engine.lightnings) drawLightning(canvas, l)
 
-        // Shockwaves
         for (sw in engine.shockwaves) {
             val a = ((sw.life / sw.maxLife).coerceIn(0f, 1f) * 230).toInt()
             strokePaint.color = Color.argb(a, Color.red(sw.color), Color.green(sw.color), Color.blue(sw.color))
@@ -147,22 +125,33 @@ class GameRenderer {
             canvas.drawCircle(sw.x, sw.y, sw.radius, strokePaint)
         }
 
-        // Particles
+        for (mb in engine.muzzleBlasts) drawMuzzleBlast(canvas, mb)
+
         for (pt in engine.particles) {
             val frac = (pt.life / pt.maxLife).coerceIn(0f, 1f)
             val a = if (pt.fadeOut) (frac * Color.alpha(pt.color)).toInt() else Color.alpha(pt.color)
-            if (pt.isGlow) {
-                paint.color = Color.argb(a / 3, Color.red(pt.color), Color.green(pt.color), Color.blue(pt.color))
-                canvas.drawCircle(pt.x, pt.y, pt.size * 2.1f, paint)
+            if (pt.isSmoke) {
+                val grow = 0.85f + (1f - frac) * 1.35f
+                paint.color = Color.argb((a * 0.78f).toInt(), Color.red(pt.color), Color.green(pt.color), Color.blue(pt.color))
+                canvas.drawCircle(pt.x, pt.y, pt.size * grow, paint)
+            } else {
+                if (pt.isGlow) {
+                    strokePaint.strokeCap = Paint.Cap.ROUND
+                    strokePaint.strokeWidth = pt.size * (0.7f + 0.5f * frac)
+                    strokePaint.color = Color.argb(a, Color.red(pt.color), Color.green(pt.color), Color.blue(pt.color))
+                    canvas.drawLine(pt.x, pt.y, pt.x - pt.vx * 0.022f, pt.y - pt.vy * 0.022f, strokePaint)
+
+                    paint.color = Color.argb(a / 3, Color.red(pt.color), Color.green(pt.color), Color.blue(pt.color))
+                    canvas.drawCircle(pt.x, pt.y, pt.size * 2.2f, paint)
+                }
+                paint.color = Color.argb(a, Color.red(pt.color), Color.green(pt.color), Color.blue(pt.color))
+                canvas.drawCircle(pt.x, pt.y, pt.size * (0.4f + 0.6f * frac), paint)
             }
-            paint.color = Color.argb(a, Color.red(pt.color), Color.green(pt.color), Color.blue(pt.color))
-            canvas.drawCircle(pt.x, pt.y, pt.size * (0.4f + 0.6f * frac), paint)
         }
 
-        // Floating damage/pickup texts
         for (ft in engine.floatingTexts) {
             val a = ((ft.life / ft.maxLife).coerceIn(0f, 1f) * 255).toInt()
-            textPaint.textSize = 18f * ft.scale
+            textPaint.textSize = 20f * ft.scale
             textPaint.color = Color.argb((a * 0.85f).toInt(), 0, 0, 0)
             canvas.drawText(ft.text, ft.x + 1.5f, ft.y + 1.5f, textPaint)
             textPaint.color = Color.argb(a, Color.red(ft.color), Color.green(ft.color), Color.blue(ft.color))
@@ -173,8 +162,79 @@ class GameRenderer {
         return cam
     }
 
+    private fun drawMuzzleBlast(canvas: Canvas, mb: MuzzleBlast) {
+        val frac = (mb.life / mb.maxLife).coerceIn(0f, 1f)
+        val prog = 1f - frac
+        val sc = mb.scale
+
+        // Dynamiczne podświetlenie czołgu i otoczenia
+        val haloR = (42f + prog * 28f) * sc
+        paint.shader = RadialGradient(
+            mb.x, mb.y, haloR,
+            intArrayOf(
+                Color.argb((frac * 190).toInt(), Color.red(mb.colorCore), Color.green(mb.colorCore), Color.blue(mb.colorCore)),
+                Color.argb((frac * 95).toInt(), Color.red(mb.colorOuter), Color.green(mb.colorOuter), Color.blue(mb.colorOuter)),
+                Color.argb(0, Color.red(mb.colorOuter), Color.green(mb.colorOuter), Color.blue(mb.colorOuter))
+            ),
+            floatArrayOf(0f, 0.42f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(mb.x, mb.y, haloR, paint)
+        paint.shader = null
+
+        canvas.save()
+        canvas.translate(mb.x, mb.y)
+        canvas.rotate(-mb.angleRad * 180f / PI.toFloat())
+
+        // Zewnętrzny ognisty stożek z kolcami
+        val len = (36f + prog * 34f) * sc
+        val wid = (18f + prog * 10f) * sc * (0.55f + 0.45f * frac)
+        blastPath.reset()
+        blastPath.moveTo(-2f, -wid * 0.25f)
+        blastPath.lineTo(len * 0.28f, -wid * 0.95f)
+        blastPath.lineTo(len * 0.48f, -wid * 0.42f)
+        blastPath.lineTo(len, 0f)
+        blastPath.lineTo(len * 0.48f, wid * 0.42f)
+        blastPath.lineTo(len * 0.28f, wid * 0.95f)
+        blastPath.lineTo(-2f, wid * 0.25f)
+        blastPath.close()
+        paint.color = Color.argb((frac * 235).toInt(), Color.red(mb.colorOuter), Color.green(mb.colorOuter), Color.blue(mb.colorOuter))
+        canvas.drawPath(blastPath, paint)
+
+        // Wewnętrzny złoty język płomienia
+        val iLen = len * 0.68f
+        val iWid = wid * 0.56f
+        blastPath.reset()
+        blastPath.moveTo(-1f, -iWid * 0.22f)
+        blastPath.lineTo(iLen * 0.34f, -iWid * 0.85f)
+        blastPath.lineTo(iLen, 0f)
+        blastPath.lineTo(iLen * 0.34f, iWid * 0.85f)
+        blastPath.lineTo(-1f, iWid * 0.22f)
+        blastPath.close()
+        paint.color = Color.argb((frac * 250).toInt(), Color.red(mb.colorCore), Color.green(mb.colorCore), Color.blue(mb.colorCore))
+        canvas.drawPath(blastPath, paint)
+
+        // Oślepiający biały rdzeń przy krawędzi lufy w pierwszych ~45% czasu
+        if (frac > 0.35f) {
+            val coreAlpha = (((frac - 0.35f) / 0.65f) * 255).toInt()
+            paint.color = Color.argb(coreAlpha, 255, 255, 255)
+            tmpRect.set(-4f, -8f * sc * frac, 18f * sc * frac, 8f * sc * frac)
+            canvas.drawOval(tmpRect, paint)
+        }
+
+        // Prostopadły pierścień fali ciśnienia tuż przed lufą
+        val ringX = (8f + prog * 26f) * sc
+        val ringRX = (3.5f + prog * 4f) * sc
+        val ringRY = (10f + prog * 22f) * sc
+        strokePaint.color = Color.argb((frac * 200).toInt(), 255, 248, 220)
+        strokePaint.strokeWidth = 2.8f * frac + 0.8f
+        tmpRect.set(ringX - ringRX, -ringRY, ringX + ringRX, ringRY)
+        canvas.drawOval(tmpRect, strokePaint)
+
+        canvas.restore()
+    }
+
     private fun drawSkyDetails(canvas: Canvas, engine: GameEngine, theme: BiomeTheme, w: Float, h: Float) {
-        // Twinkling stars
         if (theme.hasStars) {
             for (s in engine.stars) {
                 val tw = 0.5f + 0.5f * sin(engine.globalTime * 2.2f + s[3])
@@ -183,7 +243,6 @@ class GameRenderer {
             }
         }
 
-        // Aurora ribbons for Arctic theme
         if (theme.hasAurora) {
             strokePaint.strokeWidth = 24f
             for (band in 0..1) {
@@ -201,7 +260,6 @@ class GameRenderer {
             }
         }
 
-        // Moon / Sun celestial body
         val cx = w * 0.78f
         val cy = h * 0.22f
         val r = minOf(w, h) * 0.085f
@@ -227,7 +285,6 @@ class GameRenderer {
             canvas.drawCircle(cx - r * 0.28f, cy - r * 0.16f, r * 0.72f, paint)
         }
 
-        // Drifting stylized translucent clouds
         for (c in engine.clouds) {
             val cw = c[2] * w
             val ch = cw * 0.22f
@@ -240,7 +297,6 @@ class GameRenderer {
             canvas.drawCircle(x + cw * 0.62f, y + ch * 0.16f, ch * 0.44f, paint)
         }
 
-        // Ambient snow or volcanic embers
         if (theme.hasSnow || theme.hasEmbers) {
             for (i in 0 until 24) {
                 val px = ((i * 173f + engine.globalTime * (if (theme.hasSnow) 22f else 18f) * (1 + i % 3)) % w)
@@ -293,17 +349,19 @@ class GameRenderer {
         var vy = -sin(rad) * spd
         var x = startX
         var y = startY
-        val dt = 0.048f
+        val dt = 0.046f
 
-        // Draw crisp dotted initial arc (12 points so player feels power & wind without spoiling full shot!)
-        for (i in 1..12) {
+        for (i in 1..18) {
             vx += engine.wind * def.windFactor * dt
             vy += engine.gravity * def.gravityFactor * dt
             x += vx * dt
             y += vy * dt
-            val alpha = ((1f - i / 13f) * 220).toInt()
-            paint.color = Color.argb(alpha, 255, 240, 165)
-            canvas.drawCircle(x, y, maxOf(2f, 4.4f - i * 0.2f), paint)
+            val alpha = ((1f - i / 19f) * 230).toInt()
+            val dotR = maxOf(2.2f, 4.8f - i * 0.16f)
+            paint.color = Color.argb(alpha / 3, Color.red(def.colorPrimary), Color.green(def.colorPrimary), Color.blue(def.colorPrimary))
+            canvas.drawCircle(x, y, dotR * 2f, paint)
+            paint.color = Color.argb(alpha, 255, 245, 185)
+            canvas.drawCircle(x, y, dotR, paint)
         }
     }
 
@@ -311,28 +369,25 @@ class GameRenderer {
         canvas.save()
         canvas.translate(t.x, t.y)
 
-        // Ground shadow
         paint.color = Color.argb(115, 0, 0, 0)
         canvas.drawOval(-24f, -3f, 24f, 6f, paint)
 
-        // Active turn halo & bouncing pointer arrow
         if (isActive) {
             val pulse = 0.6f + 0.4f * sin(time * 5.5f)
-            strokePaint.color = Color.argb((110 + pulse * 110).toInt(), 255, 232, 95)
-            strokePaint.strokeWidth = 2.8f
-            canvas.drawCircle(0f, -12f, 29f + pulse * 4f, strokePaint)
+            strokePaint.color = Color.argb((115 + pulse * 110).toInt(), 255, 232, 95)
+            strokePaint.strokeWidth = 3f
+            canvas.drawCircle(0f, -12f, 30f + pulse * 4f, strokePaint)
 
-            val arrowY = -58f + sin(time * 6f) * 5f
+            val arrowY = -62f + sin(time * 6f) * 5f
             paint.color = Color.rgb(255, 232, 95)
             hillPath.reset()
-            hillPath.moveTo(0f, arrowY + 11f)
-            hillPath.lineTo(-8f, arrowY)
-            hillPath.lineTo(8f, arrowY)
+            hillPath.moveTo(0f, arrowY + 12f)
+            hillPath.lineTo(-9f, arrowY)
+            hillPath.lineTo(9f, arrowY)
             hillPath.close()
             canvas.drawPath(hillPath, paint)
         }
 
-        // Cannon barrel (rotates smoothly with exact world angleDeg!)
         val rad = t.angleDeg * PI.toFloat() / 180f
         val barrelLen = 28f - t.recoil
         val bx = cos(rad) * barrelLen
@@ -344,29 +399,20 @@ class GameRenderer {
         strokePaint.color = t.colorTrim
         strokePaint.strokeWidth = 5.2f
         canvas.drawLine(0f, -16f, bx, by, strokePaint)
-        // Muzzle ring
         paint.color = Color.rgb(215, 224, 238)
         canvas.drawCircle(bx, by, 4.2f, paint)
-        if (t.muzzleFlash > 0f) {
-            paint.color = Color.argb(220, 255, 235, 120)
-            canvas.drawCircle(bx + cos(rad) * 6f, by - sin(rad) * 6f, 12f * (t.muzzleFlash / 0.22f), paint)
-        }
 
-        // Tilt chassis slightly with terrain slope
         canvas.rotate(t.tiltAngle * 180f / PI.toFloat() * 0.65f)
 
-        // Turret dome with specular shading
         paint.color = t.colorDark
         tmpRect.set(-13f, -25f, 13f, -5f)
         canvas.drawArc(tmpRect, 180f, 180f, true, paint)
         paint.color = t.colorLight
         tmpRect.set(-11f, -23f, 11f, -7f)
         canvas.drawArc(tmpRect, 185f, 130f, true, paint)
-        // Hatch highlight
         paint.color = t.colorTrim
         canvas.drawOval(-5f, -22f, 5f, -17f, paint)
 
-        // Armored Hull
         paint.color = t.colorDark
         tmpRect.set(-20f, -14f, 20f, -4f)
         canvas.drawRoundRect(tmpRect, 5f, 5f, paint)
@@ -374,7 +420,6 @@ class GameRenderer {
         tmpRect.set(-19f, -13f, 19f, -8f)
         canvas.drawRoundRect(tmpRect, 4f, 4f, paint)
 
-        // Caterpillar treads housing
         paint.color = Color.rgb(24, 28, 34)
         tmpRect.set(-22f, -6f, 22f, 3f)
         canvas.drawRoundRect(tmpRect, 4.5f, 4.5f, paint)
@@ -382,7 +427,6 @@ class GameRenderer {
         strokePaint.strokeWidth = 1.6f
         canvas.drawRoundRect(tmpRect, 4.5f, 4.5f, strokePaint)
 
-        // Articulated road wheels
         for (wx in floatArrayOf(-15f, -5f, 5f, 15f)) {
             paint.color = Color.rgb(152, 168, 188)
             canvas.drawCircle(wx, -1.5f, 3.2f, paint)
@@ -390,7 +434,6 @@ class GameRenderer {
             canvas.drawCircle(wx + cos(t.wheelPhase) * 1.1f, -1.5f + sin(t.wheelPhase) * 1.1f, 1.3f, paint)
         }
 
-        // Frost overlay if hit by Cryo Freeze
         if (t.frozenTurns > 0) {
             strokePaint.color = Color.argb(190, 140, 238, 255)
             strokePaint.strokeWidth = 2.4f
@@ -400,24 +443,23 @@ class GameRenderer {
 
         canvas.restore()
 
-        // Floating HP bar + name badge above tank
         val hpFrac = (t.hp.toFloat() / t.maxHp).coerceIn(0f, 1f)
-        val bw = 42f
-        val bh = 5.5f
-        val barY = t.y - 38f
-        paint.color = Color.argb(170, 12, 16, 24)
-        tmpRect.set(t.x - bw * 0.5f - 1f, barY - 1f, t.x + bw * 0.5f + 1f, barY + bh + 1f)
-        canvas.drawRoundRect(tmpRect, 3f, 3f, paint)
+        val bw = 48f
+        val bh = 6.5f
+        val barY = t.y - 40f
+        paint.color = Color.argb(180, 12, 16, 24)
+        tmpRect.set(t.x - bw * 0.5f - 1.2f, barY - 1.2f, t.x + bw * 0.5f + 1.2f, barY + bh + 1.2f)
+        canvas.drawRoundRect(tmpRect, 3.5f, 3.5f, paint)
         paint.color = when {
             hpFrac > 0.55f -> Color.rgb(78, 235, 118)
             hpFrac > 0.25f -> Color.rgb(255, 204, 62)
             else -> Color.rgb(255, 76, 76)
         }
         tmpRect.set(t.x - bw * 0.5f, barY, t.x - bw * 0.5f + bw * hpFrac, barY + bh)
-        canvas.drawRoundRect(tmpRect, 2.5f, 2.5f, paint)
+        canvas.drawRoundRect(tmpRect, 3f, 3f, paint)
 
-        textPaint.textSize = 11f
-        textPaint.color = Color.argb(210, 0, 0, 0)
+        textPaint.textSize = 13f
+        textPaint.color = Color.argb(215, 0, 0, 0)
         canvas.drawText(t.name, t.x + 1f, barY - 4f, textPaint)
         textPaint.color = t.colorTrim
         canvas.drawText(t.name, t.x, barY - 5f, textPaint)
@@ -429,19 +471,16 @@ class GameRenderer {
         val sway = if (c.parachuteOpen) sin(c.swayPhase) * 10f else 0f
         canvas.rotate(sway)
 
-        // Glowing beacon aura
         val pulse = 0.55f + 0.45f * sin(time * 4f + c.id)
         paint.color = Color.argb((45 + pulse * 55).toInt(), Color.red(c.type.colorGlow), Color.green(c.type.colorGlow), Color.blue(c.type.colorGlow))
         canvas.drawCircle(0f, 0f, 18f + pulse * 4f, paint)
 
         if (c.parachuteOpen) {
-            // Ropes
             strokePaint.color = Color.argb(210, 230, 235, 240)
             strokePaint.strokeWidth = 1.4f
             canvas.drawLine(-9f, -9f, -18f, -34f, strokePaint)
             canvas.drawLine(9f, -9f, 18f, -34f, strokePaint)
             canvas.drawLine(0f, -9f, 0f, -36f, strokePaint)
-            // Canopy stripes
             paint.color = Color.rgb(245, 245, 248)
             tmpRect.set(-22f, -54f, 22f, -18f)
             canvas.drawArc(tmpRect, 180f, 180f, true, paint)
@@ -450,7 +489,6 @@ class GameRenderer {
             canvas.drawArc(tmpRect, 286f, 36f, true, paint)
         }
 
-        // Wooden/metal supply crate
         paint.color = Color.rgb(34, 30, 28)
         tmpRect.set(-11f, -11f, 11f, 11f)
         canvas.drawRoundRect(tmpRect, 3f, 3f, paint)
@@ -458,7 +496,6 @@ class GameRenderer {
         tmpRect.set(-9f, -9f, 9f, 9f)
         canvas.drawRoundRect(tmpRect, 2f, 2f, paint)
 
-        // Symbol inside crate
         paint.color = Color.WHITE
         if (c.type == CrateType.REPAIR) {
             canvas.drawRect(-2f, -6f, 2f, 6f, paint)
@@ -477,7 +514,6 @@ class GameRenderer {
 
     private fun drawProjectile(canvas: Canvas, p: Projectile) {
         val def = Weapons.get(p.weapon)
-        // Fading ribbon trail
         if (p.trail.size >= 2) {
             for (i in 1 until p.trail.size) {
                 val a = p.trail[i - 1]
@@ -492,10 +528,8 @@ class GameRenderer {
                 canvas.drawLine(a.x, a.y, b.x, b.y, strokePaint)
             }
         }
-        // Outer glow
         paint.color = Color.argb(110, Color.red(def.colorPrimary), Color.green(def.colorPrimary), Color.blue(def.colorPrimary))
         canvas.drawCircle(p.x, p.y, p.radius * 2.1f, paint)
-        // Core
         paint.color = def.colorPrimary
         canvas.drawCircle(p.x, p.y, p.radius, paint)
         paint.color = Color.WHITE
