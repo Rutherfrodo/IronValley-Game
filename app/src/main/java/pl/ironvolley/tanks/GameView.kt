@@ -7,14 +7,14 @@ import android.view.View
 
 class GameView(context: Context) : View(context) {
 
-    private val sound = SoundEngine()
+    private val sound = SoundEngine(context.applicationContext)
     val engine = GameEngine(sound)
     private val renderer = GameRenderer()
     private val hud = HudAndMenu(engine)
 
     private var lastFrameNanos = 0L
     private var paused = false
-    private var lastCam = GameRenderer.CameraTransform(1f, 0f, 0f, 720f)
+    private var lastCam = GameRenderer.CameraTransform(1f, 0f, 0f, 0f, 0f, 1920f, 1080f)
 
     init {
         isFocusable = true
@@ -45,7 +45,8 @@ class GameView(context: Context) : View(context) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w > 0f && h > 0f) {
-            val cam = renderer.renderWorld(canvas, engine, w, h, hud.bottomSafeH)
+            val safeRect = if (engine.screen == AppScreen.PLAYING) hud.playAreaRect else null
+            val cam = renderer.renderWorld(canvas, engine, w, h, safeRect)
             lastCam = cam
             hud.draw(canvas, cam)
         }
