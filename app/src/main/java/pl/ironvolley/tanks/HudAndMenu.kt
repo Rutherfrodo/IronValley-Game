@@ -9,7 +9,8 @@ import android.graphics.Shader
 import android.view.MotionEvent
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
+import kotlin.math.atan2
+import kotlin.math.hypot
 import kotlin.math.sin
 
 class HudAndMenu(private val engine: GameEngine) {
@@ -24,115 +25,217 @@ class HudAndMenu(private val engine: GameEngine) {
         textAlign = Paint.Align.LEFT
         isFakeBoldText = true
     }
+    private val textRight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.RIGHT
+        isFakeBoldText = true
+    }
 
     var viewW = 1920f
     var viewH = 1080f
-    var hudH = 128f
-    var topBarH = 56f
+    var u = 2.4f // jednostka skalowania (bazowy układ ~790u x 390u)
+    var topBarH = 110f
+    var bottomSafeH = 178f
 
-    // Interactive HUD rects
+    // Panele pionowe (KĄT po lewej, SIŁA po prawej)
+    private val leftRailRect = RectF()
+    private val rightRailRect = RectF()
+    private val rectAnglePlus = RectF()
+    private val rectAngleTrack = RectF()
+    private val rectAngleMinus = RectF()
+    private val rectPowerPlus = RectF()
+    private val rectPowerTrack = RectF()
+    private val rectPowerMinus = RectF()
+
+    // Dolny pasek akcji
     private val rectMoveL = RectF()
     private val rectMoveR = RectF()
     private val rectWeaponBtn = RectF()
     private val rectFireBtn = RectF()
-    private val rectAngleMinus = RectF()
-    private val rectAnglePlus = RectF()
-    private val rectAngleTrack = RectF()
-    private val rectPowerMinus = RectF()
-    private val rectPowerPlus = RectF()
-    private val rectPowerTrack = RectF()
 
-    // Top bar rects
+    // Górny pasek narzędzi
+    private val rectBtnAimPan = RectF()
     private val rectBtnZoom = RectF()
     private val rectBtnSpeed = RectF()
     private val rectBtnMute = RectF()
     private val rectBtnMenu = RectF()
 
-    // Drawer rects
+    // Szuflada wyboru broni
     private val drawerRect = RectF()
     private val drawerCloseRect = RectF()
     private val weaponCardRects = ArrayList<Pair<WeaponId, RectF>>()
-    var drawerScrollY = 0f
+    private var drawerScrollY = 0f
     private var maxDrawerScroll = 0f
+    private var pressedWeaponId: WeaponId? = null
 
-    // Active drag states
-    var holdingMoveDir = 0f
-    private var draggingAngle = false
-    private var draggingPower = false
-    private var draggingDrawer = false
-    private var lastDrawerTouchY = 0f
-    private var drawerTouchMoved = false
-    private var panningMap = false
-    private var lastPanX = 0f
-    private var lastPanY = 0f
-
-    // Menu / Victory buttons
+    // Menu / Wygrana
     private val menuButtons = ArrayList<Pair<String, RectF>>()
     private val rectStartBattle = RectF()
     private val rectRematch = RectF()
     private val rectBackMenu = RectF()
 
+    // Stany sterowania
+    var holdingMoveDir = 0f
+    private var holdingAngleDir = 0f
+    private var holdingPowerDir = 0f
+    private var stepHoldDelay = 0f
+    private var stepRepeatTimer = 0f
+    private var panMode = false
+
+    private var activeControlPointer = -1
+    private var draggingAngle = false
+    private var draggingPower = false
+    private var weaponBtnPressed = false
+
+    // Stan celowania palcem („naciąganie” linii strzału)
+    private var touchAiming = false
+    private var aimEngaged = false
+    private var aimStartX = 0f
+    private var aimStartY = 0f
+    private var aimFingerX = 0f
+    private var aimFingerY = 0f
+
+    // Przewijanie szuflady broni
+    private var draggingDrawer = false
+    private var drawerStartY = 0f
+    private var lastDrawerTouchY = 0f
+    private var drawerTouchMoved = false
+
+    // Przesuwanie kamery
+    private var panningMap = false
+    private var lastPanX = 0f
+    private var lastPanY = 0f
+
+    private val tmpRect = RectF()
+
     fun onResize(w: Float, h: Float) {
         viewW = w
         viewH = h
-        hudH = (h * 0.21f).coerceIn(104f, 168f)
-        topBarH = (h * 0.088f).coerceIn(44f, 68f)
+        u = minOf(h / 390f, w / 790f).coerceIn(1.0f, 4.2f)
+        topBarH = 46f * u
+        bottomSafeH = 74f * u
         layoutHud()
     }
 
+    fun resetControls() {
+        holdingMoveDir = 0f
+        holdingAngleDir = 0f
+        holdingPowerDir = 0f
+        draggingAngle = false
+        draggingPower = false
+        weaponBtnPressed = false
+        touchAiming = false
+        aimEngaged = false
+        panningMap = false
+        draggingDrawer = false
+        pressedWeaponId = null
+        activeControlPointer = -1
+    }
+
+    fun update(dt: Float) {
+        val t = engine.activeTank()
+        val canAct = engine.screen == AppScreen.PLAYING && !engine.weaponDrawerOpen &&
+            engine.phase == TurnPhase.AIMING && t != null && !t.isBot
+        if (!canAct || t == null) {
+            holdingAngleDir = 0f
+            holdingPowerDir = 0f
+            holdingMoveDir = 0f
+            return
+        }
+        if (holdingAngleDir != 0f || holdingPowerDir != 0f) {
+            if (stepHoldDelay > 0f) {
+                stepHoldDelay -= dt
+            } else {
+                stepRepeatTimer -= dt
+                if (stepRepeatTimer <= 0f) {
+                    stepRepeatTimer = 0.052f
+                    if (holdingAngleDir != 0f) {
+                        t.angleDeg = (t.angleDeg + holdingAngleDir).coerceIn(0f, 180f)
+                    }
+                    if (holdingPowerDir != 0f) {
+                        t.power = (t.power + holdingPowerDir).coerceIn(10f, 100f)
+                    }
+                }
+            }
+        }
+    }
+
     private fun layoutHud() {
-        val barTop = viewH - hudH
-        val pad = hudH * 0.11f
-        val bh = hudH - pad * 2f
-        val midY = barTop + pad
+        val margin = 8f * u
+        val railW = 76f * u
+        val railTop = topBarH + 6f * u
+        val railBot = viewH - margin
 
-        // Left: Move control
-        val moveW = viewW * 0.145f
-        rectMoveL.set(pad, midY + bh * 0.30f, pad + moveW * 0.44f, midY + bh)
-        rectMoveR.set(pad + moveW * 0.56f, midY + bh * 0.30f, pad + moveW, midY + bh)
+        // Lewy pionowy panel: KĄT
+        leftRailRect.set(margin, railTop, margin + railW, railBot)
+        layoutVerticalRail(leftRailRect, rectAnglePlus, rectAngleTrack, rectAngleMinus)
 
-        // Weapon Selector
-        val wx = pad + moveW + pad * 1.1f
-        val wW = viewW * 0.21f
-        rectWeaponBtn.set(wx, midY, wx + wW, midY + bh)
+        // Prawy pionowy panel: SIŁA
+        rightRailRect.set(viewW - margin - railW, railTop, viewW - margin, railBot)
+        layoutVerticalRail(rightRailRect, rectPowerPlus, rectPowerTrack, rectPowerMinus)
 
-        // Center-right: Fire trigger!
-        val fx = wx + wW + pad * 1.1f
-        val fW = viewW * 0.135f
-        rectFireBtn.set(fx, midY, fx + fW, midY + bh)
+        // Dolny pasek akcji — dokładnie pomiędzy lewym i prawym panelem pionowym
+        val innerL = leftRailRect.right + 10f * u
+        val innerR = rightRailRect.left - 10f * u
+        val innerW = maxOf(280f * u, innerR - innerL)
+        val dockH = 58f * u
+        val dockTop = viewH - dockH - margin
+        val gap = 10f * u
+        val moveGap = 6f * u
 
-        // Right block: Angle (top row) & Power (bottom row)
-        val ax = fx + fW + pad * 1.2f
-        val rightEdge = viewW - hudH * 0.92f - pad // leave space for live mini tank preview
-        val ctrlW = maxOf(140f, rightEdge - ax)
-        val rowH = bh * 0.44f
-        val stepW = minOf(44f, ctrlW * 0.16f)
+        val moveW = minOf(84f * u, innerW * 0.145f)
+        val fireW = minOf(152f * u, innerW * 0.245f)
+        val weaponW = maxOf(140f * u, innerW - (moveW * 2f + moveGap) - fireW - gap * 2f)
 
-        rectAngleMinus.set(ax, midY, ax + stepW, midY + rowH)
-        rectAnglePlus.set(ax + ctrlW - stepW, midY, ax + ctrlW, midY + rowH)
-        rectAngleTrack.set(ax + stepW + 6f, midY, ax + ctrlW - stepW - 6f, midY + rowH)
+        val totalDockW = moveW * 2f + moveGap + gap + weaponW + gap + fireW
+        var curX = (innerL + innerR - totalDockW) * 0.5f
 
-        val row2Top = midY + bh - rowH
-        rectPowerMinus.set(ax, row2Top, ax + stepW, row2Top + rowH)
-        rectPowerPlus.set(ax + ctrlW - stepW, row2Top, ax + ctrlW, row2Top + rowH)
-        rectPowerTrack.set(ax + stepW + 6f, row2Top, ax + ctrlW - stepW - 6f, row2Top + rowH)
+        rectMoveL.set(curX, dockTop, curX + moveW, dockTop + dockH)
+        curX += moveW + moveGap
+        rectMoveR.set(curX, dockTop, curX + moveW, dockTop + dockH)
+        curX += moveW + gap
+        rectWeaponBtn.set(curX, dockTop, curX + weaponW, dockTop + dockH)
+        curX += weaponW + gap
+        rectFireBtn.set(curX, dockTop, curX + fireW, dockTop + dockH)
 
-        // Top right utility buttons
-        val iconSz = topBarH * 0.72f
-        val ty = (topBarH - iconSz) * 0.5f + 4f
-        val gap = 8f
-        rectBtnMenu.set(viewW - iconSz - 10f, ty, viewW - 10f, ty + iconSz)
-        rectBtnMute.set(rectBtnMenu.left - gap - iconSz, ty, rectBtnMenu.left - gap, ty + iconSz)
-        rectBtnSpeed.set(rectBtnMute.left - gap - iconSz, ty, rectBtnMute.left - gap, ty + iconSz)
-        rectBtnZoom.set(rectBtnSpeed.left - gap - iconSz, ty, rectBtnSpeed.left - gap, ty + iconSz)
+        // Górne przyciski narzędziowe
+        val iconH = 34f * u
+        val iconW = 42f * u
+        val ty = (topBarH - iconH) * 0.5f
+        val topGap = 6f * u
+        var rx = viewW - margin
+        rectBtnMenu.set(rx - iconW, ty, rx, ty + iconH); rx -= iconW + topGap
+        rectBtnMute.set(rx - iconW, ty, rx, ty + iconH); rx -= iconW + topGap
+        rectBtnSpeed.set(rx - iconW, ty, rx, ty + iconH); rx -= iconW + topGap
+        rectBtnZoom.set(rx - iconW * 1.12f, ty, rx, ty + iconH); rx -= iconW * 1.12f + topGap
+        rectBtnAimPan.set(rx - iconW * 1.12f, ty, rx, ty + iconH)
+    }
+
+    private fun layoutVerticalRail(rail: RectF, plus: RectF, track: RectF, minus: RectF) {
+        val pad = 7f * u
+        val headerH = 44f * u
+        val btnH = 54f * u
+        val btnGap = 8f * u
+
+        plus.set(rail.left + pad, rail.top + headerH, rail.right - pad, rail.top + headerH + btnH)
+        minus.set(rail.left + pad, rail.bottom - pad - btnH, rail.right - pad, rail.bottom - pad)
+
+        val trackW = 32f * u
+        val tTop = plus.bottom + btnGap
+        val tBot = minus.top - btnGap
+        track.set(rail.centerX() - trackW * 0.5f, tTop, rail.centerX() + trackW * 0.5f, maxOf(tTop + 20f * u, tBot))
     }
 
     fun draw(canvas: Canvas, cam: GameRenderer.CameraTransform) {
         when (engine.screen) {
             AppScreen.MENU -> drawMenu(canvas)
             AppScreen.PLAYING -> {
+                if (touchAiming && aimEngaged && !engine.weaponDrawerOpen) {
+                    drawTouchAimOverlay(canvas, cam)
+                }
                 drawTopBar(canvas)
-                drawBottomConsole(canvas)
+                drawTopStatusAndMoveBar(canvas)
+                drawVerticalControls(canvas)
+                drawBottomDock(canvas)
                 drawBanner(canvas)
                 if (engine.weaponDrawerOpen) drawWeaponDrawer(canvas)
             }
@@ -143,65 +246,125 @@ class HudAndMenu(private val engine: GameEngine) {
         }
     }
 
+    private fun drawTouchAimOverlay(canvas: Canvas, cam: GameRenderer.CameraTransform) {
+        val t = engine.activeTank() ?: return
+        val pivotSX = t.x * cam.scale + cam.offsetX
+        val pivotSY = (t.y - 16f) * cam.scale + cam.offsetY
+
+        val powFrac = ((t.power - 10f) / 90f).coerceIn(0f, 1f)
+        val lineColor = when {
+            powFrac < 0.4f -> Color.rgb(92, 232, 255)
+            powFrac < 0.72f -> Color.rgb(255, 224, 88)
+            else -> Color.rgb(255, 98, 48)
+        }
+
+        // Glow + główna naciągnięta linia strzału
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.color = Color.argb(95, Color.red(lineColor), Color.green(lineColor), Color.blue(lineColor))
+        stroke.strokeWidth = 9f * u
+        canvas.drawLine(pivotSX, pivotSY, aimFingerX, aimFingerY, stroke)
+
+        stroke.color = Color.argb(235, Color.red(lineColor), Color.green(lineColor), Color.blue(lineColor))
+        stroke.strokeWidth = 3f * u
+        canvas.drawLine(pivotSX, pivotSY, aimFingerX, aimFingerY, stroke)
+
+        // Podziałki mocy 25/50/75/100% na linii
+        val minD = 20f * u
+        val maxD = minOf(viewW, viewH) * 0.42f
+        val dx = aimFingerX - pivotSX
+        val dy = aimFingerY - pivotSY
+        val dist = hypot(dx, dy).coerceAtLeast(1f)
+        val ux = dx / dist
+        val uy = dy / dist
+        for (pct in floatArrayOf(0.25f, 0.5f, 0.75f, 1.0f)) {
+            val d = minD + (maxD - minD) * pct
+            val mx = pivotSX + ux * d
+            val my = pivotSY + uy * d
+            paint.color = Color.argb(180, 255, 255, 255)
+            canvas.drawCircle(mx, my, if (pct == 1f) 4.2f * u else 2.6f * u, paint)
+        }
+
+        // Celownik przy palcu
+        stroke.color = lineColor
+        stroke.strokeWidth = 2.6f * u
+        val r = 18f * u
+        canvas.drawCircle(aimFingerX, aimFingerY, r, stroke)
+        canvas.drawCircle(aimFingerX, aimFingerY, r * 0.35f, stroke)
+
+        // Etykieta KĄT • SIŁA ponad palcem
+        val pillW = 128f * u
+        val pillH = 30f * u
+        val px = aimFingerX.coerceIn(pillW * 0.5f + 10f * u, viewW - pillW * 0.5f - 10f * u)
+        val py = (aimFingerY - 46f * u).coerceAtLeast(topBarH + 40f * u)
+        tmpRect.set(px - pillW * 0.5f, py - pillH * 0.5f, px + pillW * 0.5f, py + pillH * 0.5f)
+        paint.color = Color.argb(230, 14, 16, 30)
+        canvas.drawRoundRect(tmpRect, pillH * 0.5f, pillH * 0.5f, paint)
+        stroke.color = lineColor
+        stroke.strokeWidth = 2f * u
+        canvas.drawRoundRect(tmpRect, pillH * 0.5f, pillH * 0.5f, stroke)
+
+        text.textSize = 14.5f * u
+        text.color = Color.WHITE
+        canvas.drawText("${t.angleDeg.toInt()}°  •  ${t.power.toInt()}%", px, py + 5f * u, text)
+    }
+
     private fun drawMenu(canvas: Canvas) {
         menuButtons.clear()
-        // Dark glass veil over live animated battlefield
-        paint.color = Color.argb(132, 10, 8, 22)
+        paint.color = Color.argb(138, 10, 8, 22)
         canvas.drawRect(0f, 0f, viewW, viewH, paint)
 
-        val cardW = minOf(viewW * 0.88f, 940f)
-        val cardH = minOf(viewH * 0.86f, 520f)
+        val cardW = minOf(viewW * 0.92f, 720f * u)
+        val cardH = minOf(viewH * 0.90f, 355f * u)
         val left = (viewW - cardW) * 0.5f
         val top = (viewH - cardH) * 0.5f
         val cardRect = RectF(left, top, left + cardW, top + cardH)
 
         paint.shader = LinearGradient(
             left, top, left, top + cardH,
-            Color.argb(236, 26, 20, 48), Color.argb(242, 14, 16, 30), Shader.TileMode.CLAMP
+            Color.argb(240, 26, 20, 48), Color.argb(245, 14, 16, 30), Shader.TileMode.CLAMP
         )
-        canvas.drawRoundRect(cardRect, 22f, 22f, paint)
+        canvas.drawRoundRect(cardRect, 18f * u, 18f * u, paint)
         paint.shader = null
-        stroke.color = Color.argb(150, 175, 115, 255)
-        stroke.strokeWidth = 2.6f
-        canvas.drawRoundRect(cardRect, 22f, 22f, stroke)
+        stroke.color = Color.argb(160, 175, 115, 255)
+        stroke.strokeWidth = 2.2f * u
+        canvas.drawRoundRect(cardRect, 18f * u, 18f * u, stroke)
 
-        // Title header
-        text.textSize = cardH * 0.115f
+        text.textSize = 34f * u
         text.color = Color.rgb(255, 220, 92)
-        canvas.drawText("IRON VOLLEY", viewW * 0.5f, top + cardH * 0.15f, text)
-        text.textSize = cardH * 0.042f
+        canvas.drawText("IRON VOLLEY", viewW * 0.5f, top + 40f * u, text)
+        text.textSize = 13.5f * u
         text.color = Color.rgb(198, 175, 245)
-        canvas.drawText("30 broni • zniszczalny teren • zrzuty ze spadochronem", viewW * 0.5f, top + cardH * 0.21f, text)
+        canvas.drawText("30 broni • zniszczalny teren • zrzuty ze spadochronem", viewW * 0.5f, top + 60f * u, text)
 
-        // 2-column options grid
-        val colGap = cardW * 0.04f
-        val colW = (cardW - colGap - cardW * 0.1f) * 0.5f
-        val c1X = left + cardW * 0.05f
+        val colGap = 16f * u
+        val padX = 20f * u
+        val colW = (cardW - colGap - padX * 2f) * 0.5f
+        val c1X = left + padX
         val c2X = c1X + colW + colGap
-        val rowStart = top + cardH * 0.28f
-        val rowStep = cardH * 0.132f
+        val rowStart = top + 74f * u
+        val rowH = 44f * u
+        val rowStep = 51f * u
         val cfg = engine.config
 
-        drawOptionRow(canvas, c1X, rowStart, colW, rowStep * 0.78f, "Gracze (ekran):", "${cfg.humanPlayers}", "H_DEC", "H_INC")
-        drawOptionRow(canvas, c1X, rowStart + rowStep, colW, rowStep * 0.78f, "Boty (AI):", "${cfg.botPlayers}", "B_DEC", "B_INC")
-        drawOptionRow(canvas, c1X, rowStart + rowStep * 2f, colW, rowStep * 0.78f, "Poziom AI:", cfg.difficulty.label, "D_DEC", "D_INC")
-        drawOptionRow(canvas, c1X, rowStart + rowStep * 3f, colW, rowStep * 0.78f, "Zrzuty paczek:", "co ${cfg.dropInterval} rundy", "DR_DEC", "DR_INC")
+        drawOptionRow(canvas, c1X, rowStart, colW, rowH, "Gracze (ekran):", "${cfg.humanPlayers}", "H_DEC", "H_INC")
+        drawOptionRow(canvas, c1X, rowStart + rowStep, colW, rowH, "Boty (AI):", "${cfg.botPlayers}", "B_DEC", "B_INC")
+        drawOptionRow(canvas, c1X, rowStart + rowStep * 2f, colW, rowH, "Poziom AI:", cfg.difficulty.label, "D_DEC", "D_INC")
+        drawOptionRow(canvas, c1X, rowStart + rowStep * 3f, colW, rowH, "Zrzuty paczek:", "co ${cfg.dropInterval} rundy", "DR_DEC", "DR_INC")
 
-        drawOptionRow(canvas, c2X, rowStart, colW, rowStep * 0.78f, "Rozmiar mapy:", cfg.mapSize.label, "M_DEC", "M_INC")
+        drawOptionRow(canvas, c2X, rowStart, colW, rowH, "Rozmiar mapy:", cfg.mapSize.label, "M_DEC", "M_INC")
         val biomeName = if (cfg.biomeIndex == 4) "Losowy" else BiomeTheme.entries[cfg.biomeIndex].label
-        drawOptionRow(canvas, c2X, rowStart + rowStep, colW, rowStep * 0.78f, "Biom / Niebo:", biomeName, "BI_DEC", "BI_INC")
-        drawOptionRow(canvas, c2X, rowStart + rowStep * 2f, colW, rowStep * 0.78f, "Wiatr:", cfg.windMode.label, "W_DEC", "W_INC")
-        drawOptionRow(canvas, c2X, rowStart + rowStep * 3f, colW, rowStep * 0.78f, "Arsenał:", cfg.arsenalMode.label, "AR_DEC", "AR_INC")
+        drawOptionRow(canvas, c2X, rowStart + rowStep, colW, rowH, "Biom / Niebo:", biomeName, "BI_DEC", "BI_INC")
+        drawOptionRow(canvas, c2X, rowStart + rowStep * 2f, colW, rowH, "Wiatr:", cfg.windMode.label, "W_DEC", "W_INC")
+        drawOptionRow(canvas, c2X, rowStart + rowStep * 3f, colW, rowH, "Arsenał:", cfg.arsenalMode.label, "AR_DEC", "AR_INC")
 
         val totalTanks = (cfg.humanPlayers + cfg.botPlayers).coerceIn(2, 6)
-        text.textSize = cardH * 0.036f
+        text.textSize = 12.5f * u
         text.color = Color.rgb(160, 220, 255)
-        canvas.drawText("Łącznie na mapie: $totalTanks czołgów (min. 2, maks. 6)", viewW * 0.5f, top + cardH * 0.815f, text)
+        canvas.drawText("Łącznie na mapie: $totalTanks czołgów (min. 2, maks. 6)", viewW * 0.5f, cardRect.bottom - 62f * u, text)
 
-        // Start Battle CTA
-        val bw = cardW * 0.44f
-        val bh = cardH * 0.125f
-        rectStartBattle.set(viewW * 0.5f - bw * 0.5f, top + cardH * 0.84f, viewW * 0.5f + bw * 0.5f, top + cardH * 0.84f + bh)
+        val bw = cardW * 0.46f
+        val bh = 46f * u
+        rectStartBattle.set(viewW * 0.5f - bw * 0.5f, cardRect.bottom - bh - 12f * u, viewW * 0.5f + bw * 0.5f, cardRect.bottom - 12f * u)
         paint.shader = LinearGradient(
             rectStartBattle.left, rectStartBattle.top, rectStartBattle.left, rectStartBattle.bottom,
             Color.rgb(255, 168, 42), Color.rgb(225, 72, 28), Shader.TileMode.CLAMP
@@ -209,112 +372,95 @@ class HudAndMenu(private val engine: GameEngine) {
         canvas.drawRoundRect(rectStartBattle, bh * 0.35f, bh * 0.35f, paint)
         paint.shader = null
         stroke.color = Color.rgb(255, 240, 165)
-        stroke.strokeWidth = 2.5f
+        stroke.strokeWidth = 2.2f * u
         canvas.drawRoundRect(rectStartBattle, bh * 0.35f, bh * 0.35f, stroke)
 
-        text.textSize = bh * 0.44f
+        text.textSize = 18.5f * u
         text.color = Color.WHITE
-        canvas.drawText("ROZPOCZNIJ BITWĘ!", rectStartBattle.centerX(), rectStartBattle.centerY() + bh * 0.15f, text)
+        canvas.drawText("ROZPOCZNIJ BITWĘ!", rectStartBattle.centerX(), rectStartBattle.centerY() + 6.5f * u, text)
     }
 
     private fun drawOptionRow(
         canvas: Canvas, x: Float, y: Float, w: Float, h: Float,
         label: String, value: String, decId: String, incId: String
     ) {
-        val rowRect = RectF(x, y, x + w, y + h)
-        paint.color = Color.argb(145, 42, 34, 72)
-        canvas.drawRoundRect(rowRect, 12f, 12f, paint)
+        tmpRect.set(x, y, x + w, y + h)
+        paint.color = Color.argb(155, 42, 34, 72)
+        canvas.drawRoundRect(tmpRect, 10f * u, 10f * u, paint)
 
-        val btnSz = h * 0.78f
+        val btnSz = h * 0.80f
         val pad = (h - btnSz) * 0.5f
-        val decRect = RectF(x + w - btnSz * 2.25f - pad * 3f, y + pad, x + w - btnSz * 1.25f - pad * 3f, y + pad + btnSz)
+        val decRect = RectF(x + w - btnSz * 2.15f - pad * 2.4f, y + pad, x + w - btnSz * 1.15f - pad * 2.4f, y + pad + btnSz)
         val incRect = RectF(x + w - btnSz - pad, y + pad, x + w - pad, y + pad + btnSz)
 
-        paint.color = Color.argb(220, 74, 62, 118)
-        canvas.drawRoundRect(decRect, 9f, 9f, paint)
-        canvas.drawRoundRect(incRect, 9f, 9f, paint)
+        paint.color = Color.argb(230, 74, 62, 118)
+        canvas.drawRoundRect(decRect, 8f * u, 8f * u, paint)
+        canvas.drawRoundRect(incRect, 8f * u, 8f * u, paint)
 
-        text.textSize = btnSz * 0.58f
+        text.textSize = btnSz * 0.52f
         text.color = Color.WHITE
-        canvas.drawText("◀", decRect.centerX(), decRect.centerY() + btnSz * 0.2f, text)
-        canvas.drawText("▶", incRect.centerX(), incRect.centerY() + btnSz * 0.2f, text)
+        canvas.drawText("◀", decRect.centerX(), decRect.centerY() + btnSz * 0.18f, text)
+        canvas.drawText("▶", incRect.centerX(), incRect.centerY() + btnSz * 0.18f, text)
 
-        textLeft.textSize = h * 0.34f
+        textLeft.textSize = 12.2f * u
         textLeft.color = Color.rgb(200, 210, 232)
-        canvas.drawText(label, x + 12f, y + h * 0.42f, textLeft)
-        textLeft.textSize = h * 0.36f
+        canvas.drawText(label, x + 10f * u, y + h * 0.40f, textLeft)
+        textLeft.textSize = 14f * u
         textLeft.color = Color.rgb(255, 224, 108)
-        canvas.drawText(value, x + 12f, y + h * 0.80f, textLeft)
+        canvas.drawText(value, x + 10f * u, y + h * 0.82f, textLeft)
 
         menuButtons.add(decId to decRect)
         menuButtons.add(incId to incRect)
     }
 
     private fun drawTopBar(canvas: Canvas) {
-        // Subtle gradient strip
-        paint.shader = LinearGradient(0f, 0f, 0f, topBarH + 14f, Color.argb(190, 8, 10, 22), Color.argb(0, 8, 10, 22), Shader.TileMode.CLAMP)
-        canvas.drawRect(0f, 0f, viewW, topBarH + 14f, paint)
+        paint.shader = LinearGradient(0f, 0f, 0f, topBarH + 10f * u, Color.argb(205, 8, 10, 22), Color.argb(0, 8, 10, 22), Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, viewW, topBarH + 10f * u, paint)
         paint.shader = null
 
-        // Tank score/HP badges on left-center
-        val maxBadgesArea = rectBtnZoom.left - 18f
+        val maxBadgesArea = rectBtnAimPan.left - 12f * u
         val count = maxOf(1, engine.tanks.size)
-        val badgeW = minOf(128f, (maxBadgesArea - 16f - (count - 1) * 6f) / count)
+        val badgeGap = 5f * u
+        val badgeW = minOf(102f * u, (maxBadgesArea - 8f * u - (count - 1) * badgeGap) / count)
         val activeId = engine.activeTank()?.id ?: -1
 
-        var bx = 12f
-        val by = 7f
-        val bh = topBarH - 12f
+        var bx = 8f * u
+        val by = 5f * u
+        val bh = topBarH - 10f * u
         for (t in engine.tanks) {
-            val r = RectF(bx, by, bx + badgeW, by + bh)
+            tmpRect.set(bx, by, bx + badgeW, by + bh)
             paint.color = when {
-                !t.alive -> Color.argb(110, 28, 28, 34)
-                t.id == activeId -> Color.argb(230, 50, 42, 82)
-                else -> Color.argb(165, 20, 22, 36)
+                !t.alive -> Color.argb(120, 28, 28, 34)
+                t.id == activeId -> Color.argb(235, 56, 46, 94)
+                else -> Color.argb(175, 20, 22, 36)
             }
-            canvas.drawRoundRect(r, 9f, 9f, paint)
+            canvas.drawRoundRect(tmpRect, 8f * u, 8f * u, paint)
             if (t.id == activeId && t.alive) {
                 stroke.color = Color.rgb(255, 225, 88)
-                stroke.strokeWidth = 2f
-                canvas.drawRoundRect(r, 9f, 9f, stroke)
+                stroke.strokeWidth = 2f * u
+                canvas.drawRoundRect(tmpRect, 8f * u, 8f * u, stroke)
             }
-            textLeft.textSize = bh * 0.30f
+            textLeft.textSize = 11.2f * u
             textLeft.color = if (t.alive) t.colorTrim else Color.GRAY
-            canvas.drawText(t.name, bx + 6f, by + bh * 0.38f, textLeft)
+            canvas.drawText(t.name.take(9), bx + 5f * u, by + bh * 0.39f, textLeft)
 
             val hpStr = if (t.alive) "${t.hp} HP" else "KO"
-            textLeft.textSize = bh * 0.27f
+            textLeft.textSize = 10.5f * u
             textLeft.color = if (t.alive) Color.WHITE else Color.rgb(255, 92, 92)
-            canvas.drawText(hpStr, bx + 6f, by + bh * 0.72f, textLeft)
+            canvas.drawText(hpStr, bx + 5f * u, by + bh * 0.72f, textLeft)
 
-            // Mini HP line
             if (t.alive) {
                 val frac = (t.hp.toFloat() / t.maxHp).coerceIn(0f, 1f)
-                paint.color = Color.argb(140, 0, 0, 0)
-                canvas.drawRect(bx + 6f, by + bh - 6f, bx + badgeW - 6f, by + bh - 2.5f, paint)
+                val barY = by + bh - 5.5f * u
+                paint.color = Color.argb(150, 0, 0, 0)
+                canvas.drawRect(bx + 5f * u, barY, bx + badgeW - 5f * u, barY + 3.2f * u, paint)
                 paint.color = t.colorLight
-                canvas.drawRect(bx + 6f, by + bh - 6f, bx + 6f + (badgeW - 12f) * frac, by + bh - 2.5f, paint)
+                canvas.drawRect(bx + 5f * u, barY, bx + 5f * u + (badgeW - 10f * u) * frac, barY + 3.2f * u, paint)
             }
-            bx += badgeW + 6f
+            bx += badgeW + badgeGap
         }
 
-        // Wind & Round pill floating below top bar center
-        val pw = 178f
-        val ph = 30f
-        val px = viewW * 0.5f - pw * 0.5f
-        val py = topBarH + 4f
-        paint.color = Color.argb(165, 16, 18, 32)
-        canvas.drawRoundRect(RectF(px, py, px + pw, py + ph), 15f, 15f, paint)
-        val wStr = when {
-            abs(engine.wind) < 1f -> "R${engine.roundNumber}  •  WIATR: 0"
-            engine.wind > 0f -> "R${engine.roundNumber}  •  WIATR: ${engine.wind.toInt()} ▶"
-            else -> "R${engine.roundNumber}  •  ◀ WIATR: ${abs(engine.wind.toInt())}"
-        }
-        text.textSize = 14f
-        text.color = if (abs(engine.wind) > 50f) Color.rgb(255, 185, 85) else Color.rgb(190, 232, 255)
-        canvas.drawText(wStr, viewW * 0.5f, py + 20f, text)
-
-        // Utility buttons
+        drawTopIconBtn(canvas, rectBtnAimPan, if (panMode) "✋" else "🎯", !panMode)
         drawTopIconBtn(canvas, rectBtnZoom, if (engine.overviewZoom) "1:1" else "MAP", engine.overviewZoom)
         drawTopIconBtn(canvas, rectBtnSpeed, "${engine.botSpeedMultiplier.toInt()}x", engine.botSpeedMultiplier > 1f)
         drawTopIconBtn(canvas, rectBtnMute, if (engine.sound.muted) "OFF" else "SFX", !engine.sound.muted)
@@ -322,206 +468,270 @@ class HudAndMenu(private val engine: GameEngine) {
     }
 
     private fun drawTopIconBtn(canvas: Canvas, r: RectF, label: String, active: Boolean) {
-        paint.color = if (active) Color.argb(230, 88, 62, 168) else Color.argb(190, 28, 32, 50)
-        canvas.drawRoundRect(r, 10f, 10f, paint)
-        stroke.color = if (active) Color.rgb(215, 175, 255) else Color.argb(120, 145, 165, 200)
-        stroke.strokeWidth = 1.6f
-        canvas.drawRoundRect(r, 10f, 10f, stroke)
-        text.textSize = r.height() * 0.36f
+        paint.color = if (active) Color.argb(235, 88, 62, 168) else Color.argb(200, 28, 32, 50)
+        canvas.drawRoundRect(r, 9f * u, 9f * u, paint)
+        stroke.color = if (active) Color.rgb(215, 175, 255) else Color.argb(135, 145, 165, 200)
+        stroke.strokeWidth = 1.6f * u
+        canvas.drawRoundRect(r, 9f * u, 9f * u, stroke)
+        text.textSize = if (label.length <= 2) 15f * u else 12.2f * u
         text.color = Color.WHITE
-        canvas.drawText(label, r.centerX(), r.centerY() + r.height() * 0.13f, text)
+        canvas.drawText(label, r.centerX(), r.centerY() + 4.8f * u, text)
     }
 
-    private fun drawBottomConsole(canvas: Canvas) {
+    private fun drawTopStatusAndMoveBar(canvas: Canvas) {
+        val t = engine.activeTank()
+        val barW = minOf(rightRailRect.left - leftRailRect.right - 20f * u, 420f * u)
+        val barH = 30f * u
+        val bx = viewW * 0.5f - barW * 0.5f
+        val by = topBarH + 5f * u
+
+        tmpRect.set(bx, by, bx + barW, by + barH)
+        paint.color = Color.argb(195, 14, 18, 32)
+        canvas.drawRoundRect(tmpRect, barH * 0.5f, barH * 0.5f, paint)
+        stroke.color = Color.argb(145, 155, 180, 225)
+        stroke.strokeWidth = 1.5f * u
+        canvas.drawRoundRect(tmpRect, barH * 0.5f, barH * 0.5f, stroke)
+
+        // Lewa połowa: runda + wiatr
+        val wStr = when {
+            abs(engine.wind) < 1f -> "R${engine.roundNumber} • WIATR 0"
+            engine.wind > 0f -> "R${engine.roundNumber} • WIATR ${engine.wind.toInt()} ▶"
+            else -> "R${engine.roundNumber} • ◀ ${abs(engine.wind.toInt())}"
+        }
+        text.textSize = 12.5f * u
+        text.color = if (abs(engine.wind) > 50f) Color.rgb(255, 185, 85) else Color.rgb(190, 232, 255)
+        canvas.drawText(wStr, bx + barW * 0.25f, by + barH * 0.65f, text)
+
+        // Separator pionowy
+        stroke.color = Color.argb(95, 180, 195, 225)
+        stroke.strokeWidth = 1.2f * u
+        canvas.drawLine(bx + barW * 0.50f, by + 6f * u, bx + barW * 0.50f, by + barH - 6f * u, stroke)
+
+        // Prawa połowa: pasek RUCH (paliwo ruchu na górze!)
+        val fuelPct = if (t != null && t.maxMoveFuel > 0f) (t.moveFuel / t.maxMoveFuel).coerceIn(0f, 1f) else 0f
+        val stepsLeft = if (t != null) (t.moveFuel / 24f).toInt() else 0
+        val labelX = bx + barW * 0.53f
+        textLeft.textSize = 11.8f * u
+        textLeft.color = if (t != null && t.frozenTurns > 0) Color.rgb(125, 235, 255) else Color.rgb(195, 240, 205)
+        canvas.drawText("RUCH: $stepsLeft", labelX, by + barH * 0.65f, textLeft)
+
+        val meterL = bx + barW * 0.72f
+        val meterR = bx + barW - 10f * u
+        val meterTop = by + 8f * u
+        val meterBot = by + barH - 8f * u
+        tmpRect.set(meterL, meterTop, meterR, meterBot)
+        paint.color = Color.argb(190, 6, 8, 16)
+        canvas.drawRoundRect(tmpRect, 6f * u, 6f * u, paint)
+
+        val fillR = meterL + (meterR - meterL) * fuelPct
+        if (fuelPct > 0.01f) {
+            tmpRect.set(meterL, meterTop, fillR, meterBot)
+            paint.color = if (t != null && t.frozenTurns > 0) Color.rgb(112, 232, 255) else Color.rgb(84, 232, 122)
+            canvas.drawRoundRect(tmpRect, 6f * u, 6f * u, paint)
+        }
+        stroke.color = Color.argb(110, 175, 200, 225)
+        stroke.strokeWidth = 1f * u
+        tmpRect.set(meterL, meterTop, meterR, meterBot)
+        canvas.drawRoundRect(tmpRect, 6f * u, 6f * u, stroke)
+    }
+
+    private fun drawVerticalControls(canvas: Canvas) {
         val t = engine.activeTank()
         val canAct = engine.phase == TurnPhase.AIMING && t != null && !t.isBot
-        val barTop = viewH - hudH
+        val ang = t?.angleDeg ?: 45f
+        val pow = t?.power ?: 55f
 
-        // Brushed dark metallic console panel (modernized homage to Pocket Tanks bar)
-        paint.shader = LinearGradient(
-            0f, barTop, 0f, viewH,
-            Color.rgb(42, 46, 62), Color.rgb(18, 20, 30), Shader.TileMode.CLAMP
+        drawVerticalRailPanel(
+            canvas, leftRailRect, rectAnglePlus, rectAngleTrack, rectAngleMinus,
+            "KĄT", "${ang.toInt()}°", ang / 180f,
+            Color.rgb(92, 205, 255), Color.rgb(36, 128, 225), canAct
         )
-        canvas.drawRect(0f, barTop, viewW, viewH, paint)
-        paint.shader = null
-        stroke.color = Color.argb(190, 152, 118, 225)
-        stroke.strokeWidth = 2.5f
-        canvas.drawLine(0f, barTop, viewW, barTop, stroke)
 
-        val alphaMod = if (canAct) 255 else 135
+        drawVerticalRailPanel(
+            canvas, rightRailRect, rectPowerPlus, rectPowerTrack, rectPowerMinus,
+            "SIŁA", "${pow.toInt()}%", (pow - 10f) / 90f,
+            Color.rgb(255, 212, 82), Color.rgb(235, 78, 32), canAct
+        )
+    }
 
-        // 1. MOVE controls & fuel gauge
-        val moveL = rectMoveL.left
-        val moveR = rectMoveR.right
-        val fuelY = barTop + hudH * 0.14f
+    private fun drawVerticalRailPanel(
+        canvas: Canvas, panel: RectF, plus: RectF, track: RectF, minus: RectF,
+        title: String, valueStr: String, fracRaw: Float,
+        colTop: Int, colBot: Int, enabled: Boolean
+    ) {
+        val frac = fracRaw.coerceIn(0f, 1f)
+        paint.color = Color.argb(185, 16, 20, 36)
+        canvas.drawRoundRect(panel, 16f * u, 16f * u, paint)
+        stroke.color = if (enabled) {
+            Color.argb(150, Color.red(colTop), Color.green(colTop), Color.blue(colTop))
+        } else Color.argb(75, 120, 130, 150)
+        stroke.strokeWidth = 1.8f * u
+        canvas.drawRoundRect(panel, 16f * u, 16f * u, stroke)
+
+        text.textSize = 11.5f * u
+        text.color = if (enabled) Color.rgb(190, 205, 232) else Color.GRAY
+        canvas.drawText(title, panel.centerX(), panel.top + 15f * u, text)
+
+        text.textSize = 18.5f * u
+        text.color = if (enabled) colTop else Color.GRAY
+        canvas.drawText(valueStr, panel.centerX(), panel.top + 36f * u, text)
+
+        drawActionBtn(canvas, plus, "+", enabled, Color.rgb(58, 66, 98), 26f * u)
+        drawActionBtn(canvas, minus, "−", enabled, Color.rgb(58, 66, 98), 26f * u)
+
+        // Pionowy tor suwaka
+        val rad = track.width() * 0.45f
+        paint.color = Color.argb(225, 10, 12, 22)
+        canvas.drawRoundRect(track, rad, rad, paint)
+
+        val fillTop = track.bottom - 3f * u - (track.height() - 6f * u) * frac
+        if (frac > 0.01f) {
+            tmpRect.set(track.left + 3f * u, fillTop, track.right - 3f * u, track.bottom - 3f * u)
+            paint.shader = LinearGradient(
+                track.left, track.top, track.left, track.bottom,
+                colTop, colBot, Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(tmpRect, rad * 0.85f, rad * 0.85f, paint)
+            paint.shader = null
+        }
+
+        // Znaczniki podziałki 25/50/75%
+        stroke.color = Color.argb(95, 255, 255, 255)
+        stroke.strokeWidth = 1.2f * u
+        for (tick in floatArrayOf(0.25f, 0.5f, 0.75f)) {
+            val ty = track.bottom - track.height() * tick
+            canvas.drawLine(track.left + 3f * u, ty, track.right - 3f * u, ty, stroke)
+        }
+
+        stroke.color = Color.argb(145, 170, 185, 220)
+        stroke.strokeWidth = 1.6f * u
+        canvas.drawRoundRect(track, rad, rad, stroke)
+
+        // Duży uchwyt (gałka) suwaka
+        val knobY = (track.bottom - track.height() * frac).coerceIn(track.top + 8f * u, track.bottom - 8f * u)
+        paint.color = if (enabled) Color.WHITE else Color.LTGRAY
+        canvas.drawCircle(track.centerX(), knobY, track.width() * 0.58f, paint)
+        stroke.color = if (enabled) colTop else Color.GRAY
+        stroke.strokeWidth = 3f * u
+        canvas.drawCircle(track.centerX(), knobY, track.width() * 0.58f, stroke)
+    }
+
+    private fun drawBottomDock(canvas: Canvas) {
+        val t = engine.activeTank()
+        val canAct = engine.phase == TurnPhase.AIMING && t != null && !t.isBot
         val fuelPct = if (t != null && t.maxMoveFuel > 0f) (t.moveFuel / t.maxMoveFuel).coerceIn(0f, 1f) else 0f
-        text.textSize = hudH * 0.135f
-        text.color = Color.argb(alphaMod, 205, 215, 238)
-        val stepsLeft = if (t != null) (t.moveFuel / 24f).toInt() else 0
-        canvas.drawText("RUCH: $stepsLeft", (moveL + moveR) * 0.5f, fuelY + hudH * 0.11f, text)
-        paint.color = Color.argb(180, 12, 14, 22)
-        canvas.drawRoundRect(RectF(moveL, fuelY + hudH * 0.15f, moveR, fuelY + hudH * 0.22f), 5f, 5f, paint)
-        paint.color = if (t != null && t.frozenTurns > 0) Color.rgb(120, 230, 255) else Color.rgb(88, 228, 128)
-        canvas.drawRoundRect(RectF(moveL, fuelY + hudH * 0.15f, moveL + (moveR - moveL) * fuelPct, fuelY + hudH * 0.22f), 5f, 5f, paint)
 
-        drawActionBtn(canvas, rectMoveL, "◀", canAct && fuelPct > 0.01f, Color.rgb(62, 74, 108))
-        drawActionBtn(canvas, rectMoveR, "▶", canAct && fuelPct > 0.01f, Color.rgb(62, 74, 108))
+        drawActionBtn(canvas, rectMoveL, "◀", canAct && fuelPct > 0.01f, Color.rgb(62, 78, 118), 26f * u)
+        drawActionBtn(canvas, rectMoveR, "▶", canAct && fuelPct > 0.01f, Color.rgb(62, 78, 118), 26f * u)
 
-        // 2. WEAPON selector button
+        // Przycisk wyboru amunicji
         val selWid = t?.selectedWeapon ?: WeaponId.STANDARD
         val selDef = Weapons.get(selWid)
         val selCount = t?.ammo?.get(selWid) ?: -1
-        paint.color = Color.argb(225, 26, 28, 44)
-        canvas.drawRoundRect(rectWeaponBtn, 14f, 14f, paint)
-        stroke.color = selDef.colorPrimary
-        stroke.strokeWidth = 2.2f
-        canvas.drawRoundRect(rectWeaponBtn, 14f, 14f, stroke)
+        paint.color = if (weaponBtnPressed) Color.argb(245, 58, 48, 92) else Color.argb(232, 24, 28, 46)
+        canvas.drawRoundRect(rectWeaponBtn, 14f * u, 14f * u, paint)
+        stroke.color = if (weaponBtnPressed) Color.rgb(255, 232, 115) else selDef.colorPrimary
+        stroke.strokeWidth = 2.4f * u
+        canvas.drawRoundRect(rectWeaponBtn, 14f * u, 14f * u, stroke)
 
-        Weapons.drawIcon(canvas, selWid, rectWeaponBtn.left + rectWeaponBtn.height() * 0.48f, rectWeaponBtn.centerY(), rectWeaponBtn.height() * 0.34f, paint)
-        val tx = rectWeaponBtn.left + rectWeaponBtn.height() * 0.90f
-        textLeft.textSize = rectWeaponBtn.height() * 0.165f
-        textLeft.color = Color.rgb(175, 190, 215)
-        canvas.drawText("AMUNICJA (▼)", tx, rectWeaponBtn.top + rectWeaponBtn.height() * 0.28f, textLeft)
-        textLeft.textSize = rectWeaponBtn.height() * 0.21f
+        val iconCX = rectWeaponBtn.left + 29f * u
+        Weapons.drawIcon(canvas, selWid, iconCX, rectWeaponBtn.centerY(), 18f * u, paint)
+
+        val tx = rectWeaponBtn.left + 56f * u
+        textLeft.textSize = 10.5f * u
+        textLeft.color = Color.rgb(185, 200, 228)
+        canvas.drawText("AMUNICJA  ▲", tx, rectWeaponBtn.top + 16f * u, textLeft)
+
+        textLeft.textSize = 14.5f * u
         textLeft.color = Color.WHITE
-        canvas.drawText(selDef.name, tx, rectWeaponBtn.top + rectWeaponBtn.height() * 0.56f, textLeft)
-        textLeft.textSize = rectWeaponBtn.height() * 0.18f
+        canvas.drawText(selDef.name, tx, rectWeaponBtn.top + 35f * u, textLeft)
+
+        textLeft.textSize = 11.8f * u
         textLeft.color = selDef.colorPrimary
         val cntStr = if (selCount == -1) "∞ bez limitu" else "Pozostało: x$selCount"
-        canvas.drawText(cntStr, tx, rectWeaponBtn.top + rectWeaponBtn.height() * 0.80f, textLeft)
+        canvas.drawText(cntStr, tx, rectWeaponBtn.top + 50f * u, textLeft)
 
-        // 3. FIRE button
+        // Przycisk OGIEŃ!
         val pulse = if (canAct) 0.5f + 0.5f * sin(engine.globalTime * 6f) else 0f
         paint.shader = LinearGradient(
             rectFireBtn.left, rectFireBtn.top, rectFireBtn.left, rectFireBtn.bottom,
-            if (canAct) Color.rgb(255, (140 + pulse * 40).toInt(), 32) else Color.rgb(74, 74, 84),
+            if (canAct) Color.rgb(255, (140 + pulse * 42).toInt(), 32) else Color.rgb(74, 74, 84),
             if (canAct) Color.rgb(212, 46, 26) else Color.rgb(48, 48, 56),
             Shader.TileMode.CLAMP
         )
-        canvas.drawRoundRect(rectFireBtn, 16f, 16f, paint)
+        canvas.drawRoundRect(rectFireBtn, 15f * u, 15f * u, paint)
         paint.shader = null
         stroke.color = if (canAct) Color.rgb(255, 240, 150) else Color.GRAY
-        stroke.strokeWidth = if (canAct) 2.6f else 1.5f
-        canvas.drawRoundRect(rectFireBtn, 16f, 16f, stroke)
-        text.textSize = rectFireBtn.height() * 0.29f
+        stroke.strokeWidth = if (canAct) 2.6f * u else 1.5f * u
+        canvas.drawRoundRect(rectFireBtn, 15f * u, 15f * u, stroke)
+        text.textSize = 20f * u
         text.color = Color.WHITE
-        canvas.drawText(if (t?.isBot == true) "BOT..." else "OGIEŃ!", rectFireBtn.centerX(), rectFireBtn.centerY() + rectFireBtn.height() * 0.10f, text)
-
-        // 4. ANGLE slider
-        val ang = t?.angleDeg ?: 45f
-        drawSliderRow(canvas, rectAngleMinus, rectAnglePlus, rectAngleTrack, "KĄT: ${ang.toInt()}°", ang / 180f, Color.rgb(92, 198, 255), canAct)
-
-        // 5. POWER slider
-        val pow = t?.power ?: 55f
-        drawSliderRow(canvas, rectPowerMinus, rectPowerPlus, rectPowerTrack, "SIŁA: ${pow.toInt()}%", (pow - 10f) / 90f, Color.rgb(255, 118, 58), canAct)
-
-        // 6. Live mini tank turret preview on far right!
-        val prevCX = viewW - hudH * 0.46f
-        val prevCY = barTop + hudH * 0.62f
-        val pr = hudH * 0.38f
-        paint.color = Color.argb(185, 18, 22, 34)
-        canvas.drawCircle(prevCX, barTop + hudH * 0.5f, pr, paint)
-        stroke.color = Color.argb(120, 155, 175, 210)
-        stroke.strokeWidth = 1.6f
-        canvas.drawCircle(prevCX, barTop + hudH * 0.5f, pr, stroke)
-        if (t != null) {
-            val rad = t.angleDeg * PI.toFloat() / 180f
-            stroke.color = t.colorTrim
-            stroke.strokeWidth = 5f
-            stroke.strokeCap = Paint.Cap.ROUND
-            canvas.drawLine(prevCX, prevCY - 8f, prevCX + cos(rad) * (pr * 0.72f), prevCY - 8f - sin(rad) * (pr * 0.72f), stroke)
-            paint.color = t.colorLight
-            canvas.drawOval(prevCX - 14f, prevCY - 16f, prevCX + 14f, prevCY + 1f, paint)
-            paint.color = Color.rgb(32, 36, 46)
-            canvas.drawRoundRect(RectF(prevCX - 22f, prevCY - 3f, prevCX + 22f, prevCY + 8f), 5f, 5f, paint)
-        }
+        canvas.drawText(if (t?.isBot == true) "BOT..." else "OGIEŃ!", rectFireBtn.centerX(), rectFireBtn.centerY() + 7f * u, text)
     }
 
-    private fun drawActionBtn(canvas: Canvas, r: RectF, label: String, enabled: Boolean, bg: Int) {
-        paint.color = if (enabled) bg else Color.argb(115, 42, 46, 58)
-        canvas.drawRoundRect(r, 11f, 11f, paint)
-        stroke.color = if (enabled) Color.rgb(175, 195, 232) else Color.argb(70, 120, 120, 130)
-        stroke.strokeWidth = 1.6f
-        canvas.drawRoundRect(r, 11f, 11f, stroke)
-        text.textSize = r.height() * 0.44f
+    private fun drawActionBtn(canvas: Canvas, r: RectF, label: String, enabled: Boolean, bg: Int, fontSize: Float) {
+        paint.color = if (enabled) bg else Color.argb(120, 42, 46, 58)
+        canvas.drawRoundRect(r, 12f * u, 12f * u, paint)
+        stroke.color = if (enabled) Color.rgb(185, 205, 240) else Color.argb(75, 120, 120, 130)
+        stroke.strokeWidth = 1.8f * u
+        canvas.drawRoundRect(r, 12f * u, 12f * u, stroke)
+        text.textSize = fontSize
         text.color = if (enabled) Color.WHITE else Color.GRAY
-        canvas.drawText(label, r.centerX(), r.centerY() + r.height() * 0.16f, text)
-    }
-
-    private fun drawSliderRow(
-        canvas: Canvas, minus: RectF, plus: RectF, track: RectF,
-        label: String, fracRaw: Float, fillColor: Int, enabled: Boolean
-    ) {
-        val frac = fracRaw.coerceIn(0f, 1f)
-        drawActionBtn(canvas, minus, "-", enabled, Color.rgb(52, 58, 86))
-        drawActionBtn(canvas, plus, "+", enabled, Color.rgb(52, 58, 86))
-
-        paint.color = Color.argb(210, 16, 18, 30)
-        canvas.drawRoundRect(track, 9f, 9f, paint)
-        val fillR = RectF(track.left + 2f, track.top + 2f, track.left + 2f + (track.width() - 4f) * frac, track.bottom - 2f)
-        paint.color = Color.argb(if (enabled) 225 else 110, Color.red(fillColor), Color.green(fillColor), Color.blue(fillColor))
-        canvas.drawRoundRect(fillR, 8f, 8f, paint)
-        stroke.color = Color.argb(120, 160, 175, 210)
-        stroke.strokeWidth = 1.4f
-        canvas.drawRoundRect(track, 9f, 9f, stroke)
-        text.textSize = track.height() * 0.44f
-        text.color = Color.WHITE
-        canvas.drawText(label, track.centerX(), track.centerY() + track.height() * 0.16f, text)
+        canvas.drawText(label, r.centerX(), r.centerY() + fontSize * 0.34f, text)
     }
 
     private fun drawBanner(canvas: Canvas) {
         if (engine.bannerTimer <= 0f || engine.bannerText.isEmpty()) return
-        val a = (minOf(1f, engine.bannerTimer * 1.4f) * 235).toInt()
-        val bw = minOf(viewW * 0.56f, 480f)
-        val bh = 46f
-        val top = topBarH + 46f
-        paint.color = Color.argb((a * 0.85f).toInt(), 20, 14, 42)
-        canvas.drawRoundRect(RectF(viewW * 0.5f - bw * 0.5f, top, viewW * 0.5f + bw * 0.5f, top + bh), 22f, 22f, paint)
+        val a = (minOf(1f, engine.bannerTimer * 1.4f) * 238).toInt()
+        val bw = minOf(viewW * 0.56f, 360f * u)
+        val bh = 34f * u
+        val top = topBarH + 40f * u
+        tmpRect.set(viewW * 0.5f - bw * 0.5f, top, viewW * 0.5f + bw * 0.5f, top + bh)
+        paint.color = Color.argb((a * 0.88f).toInt(), 20, 14, 42)
+        canvas.drawRoundRect(tmpRect, bh * 0.5f, bh * 0.5f, paint)
         stroke.color = Color.argb(a, 255, 215, 92)
-        stroke.strokeWidth = 2f
-        canvas.drawRoundRect(RectF(viewW * 0.5f - bw * 0.5f, top, viewW * 0.5f + bw * 0.5f, top + bh), 22f, 22f, stroke)
-        text.textSize = 20f
+        stroke.strokeWidth = 1.8f * u
+        canvas.drawRoundRect(tmpRect, bh * 0.5f, bh * 0.5f, stroke)
+        text.textSize = 14.5f * u
         text.color = Color.argb(a, 255, 238, 145)
-        canvas.drawText(engine.bannerText, viewW * 0.5f, top + 30f, text)
+        canvas.drawText(engine.bannerText, viewW * 0.5f, top + bh * 0.66f, text)
     }
 
     private fun drawWeaponDrawer(canvas: Canvas) {
         val t = engine.activeTank() ?: return
-        paint.color = Color.argb(175, 4, 4, 14)
+        paint.color = Color.argb(185, 4, 4, 14)
         canvas.drawRect(0f, 0f, viewW, viewH, paint)
 
-        val dw = minOf(viewW * 0.90f, 1040f)
-        val dh = minOf(viewH * 0.84f, 540f)
+        val dw = minOf(viewW * 0.92f, 700f * u)
+        val dh = minOf(viewH * 0.88f, 340f * u)
         val dl = (viewW - dw) * 0.5f
         val dt = (viewH - dh) * 0.5f
         drawerRect.set(dl, dt, dl + dw, dt + dh)
 
         paint.color = Color.argb(248, 22, 20, 40)
-        canvas.drawRoundRect(drawerRect, 20f, 20f, paint)
+        canvas.drawRoundRect(drawerRect, 16f * u, 16f * u, paint)
         stroke.color = Color.rgb(175, 118, 255)
-        stroke.strokeWidth = 2.4f
-        canvas.drawRoundRect(drawerRect, 20f, 20f, stroke)
+        stroke.strokeWidth = 2.2f * u
+        canvas.drawRoundRect(drawerRect, 16f * u, 16f * u, stroke)
 
-        // Header
-        val hdrH = 56f
-        textLeft.textSize = 22f
+        val hdrH = 44f * u
+        textLeft.textSize = 15.5f * u
         textLeft.color = Color.rgb(255, 226, 105)
         val ownedCount = t.ammo.count { t.hasAmmo(it.key) }
-        canvas.drawText("ARSENAŁ: $ownedCount / 30 rodzajów dostępnych (przewijaj w dół)", dl + 22f, dt + 36f, textLeft)
+        canvas.drawText("ARSENAŁ: $ownedCount / 30 broni (kliknij, aby wybrać)", dl + 16f * u, dt + 28f * u, textLeft)
 
-        drawerCloseRect.set(dl + dw - 104f, dt + 10f, dl + dw - 14f, dt + hdrH - 8f)
-        drawActionBtn(canvas, drawerCloseRect, "ZAMKNIJ", true, Color.rgb(172, 48, 56))
+        drawerCloseRect.set(dl + dw - 92f * u, dt + 7f * u, dl + dw - 10f * u, dt + hdrH - 6f * u)
+        drawActionBtn(canvas, drawerCloseRect, "ZAMKNIJ", true, Color.rgb(172, 48, 56), 12.5f * u)
 
-        // Scrollable 3-column weapon grid
         weaponCardRects.clear()
-        val listTop = dt + hdrH + 4f
-        val listBottom = dt + dh - 14f
-        val cols = 3
-        val gap = 10f
-        val cw = (dw - 36f - gap * (cols - 1)) / cols
-        val ch = 66f
+        val listTop = dt + hdrH + 4f * u
+        val listBottom = dt + dh - 10f * u
+        val cols = 2
+        val gap = 8f * u
+        val padSide = 14f * u
+        val cw = (dw - padSide * 2f - gap * (cols - 1)) / cols
+        val ch = 58f * u
 
-        // Sort: owned first, then unavailable dimmed!
         val sorted = Weapons.ALL.sortedByDescending {
             when {
                 it.id == t.selectedWeapon -> 3
@@ -537,13 +747,13 @@ class HudAndMenu(private val engine: GameEngine) {
         drawerScrollY = drawerScrollY.coerceIn(0f, maxDrawerScroll)
 
         canvas.save()
-        canvas.clipRect(dl + 8f, listTop, dl + dw - 8f, listBottom)
+        canvas.clipRect(dl + 6f * u, listTop, dl + dw - 6f * u, listBottom)
 
         for (i in sorted.indices) {
             val def = sorted[i]
             val r = i / cols
             val c = i % cols
-            val cx = dl + 18f + c * (cw + gap)
+            val cx = dl + padSide + c * (cw + gap)
             val cy = listTop + r * (ch + gap) - drawerScrollY
             val card = RectF(cx, cy, cx + cw, cy + ch)
             if (card.bottom < listTop || card.top > listBottom) continue
@@ -551,110 +761,119 @@ class HudAndMenu(private val engine: GameEngine) {
             val qty = t.ammo[def.id] ?: 0
             val avail = qty == -1 || qty > 0
             val selected = def.id == t.selectedWeapon
+            val pressed = def.id == pressedWeaponId
 
             paint.color = when {
+                pressed -> Color.argb(250, 96, 68, 168)
                 selected -> Color.argb(245, 72, 50, 128)
-                avail -> Color.argb(235, 36, 38, 62)
+                avail -> Color.argb(235, 36, 40, 66)
                 else -> Color.argb(140, 20, 22, 30)
             }
-            canvas.drawRoundRect(card, 12f, 12f, paint)
+            canvas.drawRoundRect(card, 11f * u, 11f * u, paint)
             if (selected || avail) {
-                stroke.color = if (selected) Color.rgb(255, 228, 95) else def.colorPrimary
-                stroke.strokeWidth = if (selected) 2.5f else 1.2f
-                canvas.drawRoundRect(card, 12f, 12f, stroke)
+                stroke.color = if (selected || pressed) Color.rgb(255, 228, 95) else def.colorPrimary
+                stroke.strokeWidth = if (selected || pressed) 2.2f * u else 1.2f * u
+                canvas.drawRoundRect(card, 11f * u, 11f * u, stroke)
             }
 
-            Weapons.drawIcon(canvas, def.id, cx + 30f, cy + ch * 0.5f, 20f, paint)
+            Weapons.drawIcon(canvas, def.id, cx + 27f * u, cy + ch * 0.5f, 17f * u, paint)
             if (!avail) {
-                paint.color = Color.argb(145, 16, 18, 28)
-                canvas.drawCircle(cx + 30f, cy + ch * 0.5f, 22f, paint)
+                paint.color = Color.argb(150, 16, 18, 28)
+                canvas.drawCircle(cx + 27f * u, cy + ch * 0.5f, 19f * u, paint)
             }
 
-            textLeft.textSize = 15.5f
-            textLeft.color = if (avail) Color.WHITE else Color.rgb(120, 126, 140)
-            canvas.drawText(def.name, cx + 56f, cy + 25f, textLeft)
+            textLeft.textSize = 14f * u
+            textLeft.color = if (avail) Color.WHITE else Color.rgb(122, 128, 142)
+            canvas.drawText(def.name, cx + 52f * u, cy + 23f * u, textLeft)
 
-            textLeft.textSize = 11.5f
-            textLeft.color = if (avail) Color.rgb(185, 198, 225) else Color.rgb(95, 100, 114)
-            canvas.drawText(def.shortDesc.take(36), cx + 56f, cy + 45f, textLeft)
+            textLeft.textSize = 10.6f * u
+            textLeft.color = if (avail) Color.rgb(188, 202, 230) else Color.rgb(95, 100, 114)
+            canvas.drawText(def.shortDesc.take(40), cx + 52f * u, cy + 42f * u, textLeft)
 
-            // Qty badge
             val badge = when {
                 qty == -1 -> "∞"
                 qty > 0 -> "x$qty"
-                else -> "0"
+                else -> "BRAK"
             }
-            text.textSize = 15f
-            text.color = when {
+            textRight.textSize = if (avail) 13.5f * u else 10.5f * u
+            textRight.color = when {
                 qty == -1 -> Color.rgb(115, 232, 255)
                 qty > 0 -> Color.rgb(255, 218, 88)
-                else -> Color.rgb(110, 110, 120)
+                else -> Color.rgb(120, 120, 132)
             }
-            canvas.drawText(badge, card.right - 22f, cy + 26f, text)
+            canvas.drawText(badge, card.right - 10f * u, cy + 24f * u, textRight)
 
-            if (avail) {
-                weaponCardRects.add(def.id to RectF(card))
+            // Przycinamy klikalny obszar do widocznego okna listy
+            val hitTop = maxOf(card.top, listTop)
+            val hitBot = minOf(card.bottom, listBottom)
+            if (hitBot > hitTop) {
+                weaponCardRects.add(def.id to RectF(card.left, hitTop, card.right, hitBot))
             }
         }
         canvas.restore()
     }
 
     private fun drawVictory(canvas: Canvas) {
-        paint.color = Color.argb(170, 6, 6, 18)
+        paint.color = Color.argb(175, 6, 6, 18)
         canvas.drawRect(0f, 0f, viewW, viewH, paint)
 
-        val cw = minOf(viewW * 0.78f, 760f)
-        val ch = minOf(viewH * 0.78f, 440f)
+        val cw = minOf(viewW * 0.86f, 640f * u)
+        val ch = minOf(viewH * 0.84f, 320f * u)
         val cl = (viewW - cw) * 0.5f
         val ct = (viewH - ch) * 0.5f
-        paint.color = Color.argb(242, 24, 18, 44)
-        canvas.drawRoundRect(RectF(cl, ct, cl + cw, ct + ch), 22f, 22f, paint)
+        tmpRect.set(cl, ct, cl + cw, ct + ch)
+        paint.color = Color.argb(244, 24, 18, 44)
+        canvas.drawRoundRect(tmpRect, 18f * u, 18f * u, paint)
         stroke.color = Color.rgb(255, 218, 82)
-        stroke.strokeWidth = 3f
-        canvas.drawRoundRect(RectF(cl, ct, cl + cw, ct + ch), 22f, 22f, stroke)
+        stroke.strokeWidth = 2.4f * u
+        canvas.drawRoundRect(tmpRect, 18f * u, 18f * u, stroke)
 
         val winText = if (engine.winner != null) "ZWYCIĘSTWO: ${engine.winner!!.name}!" else "REMIS — WSZYSCY ZNISZCZENI!"
-        text.textSize = ch * 0.095f
+        text.textSize = 23f * u
         text.color = engine.winner?.colorTrim ?: Color.rgb(255, 220, 92)
-        canvas.drawText(winText, viewW * 0.5f, ct + ch * 0.16f, text)
+        canvas.drawText(winText, viewW * 0.5f, ct + 38f * u, text)
 
         val ordered = engine.tanks.sortedByDescending { (if (it.alive) 10000 else 0) + it.score }
-        var ry = ct + ch * 0.28f
-        val rh = ch * 0.095f
-        textLeft.textSize = rh * 0.44f
+        var ry = ct + 68f * u
+        val rh = 30f * u
+        textLeft.textSize = 12.5f * u
         textLeft.color = Color.rgb(190, 198, 225)
-        canvas.drawText("Czołg", cl + 32f, ry, textLeft)
+        canvas.drawText("Czołg", cl + 22f * u, ry, textLeft)
         canvas.drawText("Obrażenia", cl + cw * 0.42f, ry, textLeft)
         canvas.drawText("Frag / Paczki", cl + cw * 0.62f, ry, textLeft)
-        canvas.drawText("Wynik", cl + cw * 0.84f, ry, textLeft)
-        ry += rh * 0.35f
+        canvas.drawText("Wynik", cl + cw * 0.85f, ry, textLeft)
 
         for (tk in ordered) {
-            ry += rh * 0.85f
+            ry += rh
+            tmpRect.set(cl + 16f * u, ry - 18f * u, cl + cw - 16f * u, ry + 7f * u)
             paint.color = if (tk.alive) Color.argb(120, 72, 58, 128) else Color.argb(80, 32, 32, 42)
-            canvas.drawRoundRect(RectF(cl + 22f, ry - rh * 0.6f, cl + cw - 22f, ry + rh * 0.22f), 8f, 8f, paint)
+            canvas.drawRoundRect(tmpRect, 7f * u, 7f * u, paint)
             textLeft.color = tk.colorTrim
-            canvas.drawText(tk.name + if (tk.alive) " ★" else "", cl + 32f, ry, textLeft)
+            canvas.drawText(tk.name + if (tk.alive) " ★" else "", cl + 22f * u, ry, textLeft)
             textLeft.color = Color.WHITE
             canvas.drawText("${tk.damageDealt}", cl + cw * 0.42f, ry, textLeft)
             canvas.drawText("${tk.kills} / ${tk.cratesCollected}", cl + cw * 0.62f, ry, textLeft)
             textLeft.color = Color.rgb(255, 224, 98)
-            canvas.drawText("${tk.score}", cl + cw * 0.84f, ry, textLeft)
+            canvas.drawText("${tk.score}", cl + cw * 0.85f, ry, textLeft)
         }
 
-        val bw = cw * 0.34f
-        val bh = ch * 0.135f
-        val btnY = ct + ch - bh - 20f
-        rectRematch.set(viewW * 0.5f - bw - 14f, btnY, viewW * 0.5f - 14f, btnY + bh)
-        rectBackMenu.set(viewW * 0.5f + 14f, btnY, viewW * 0.5f + bw + 14f, btnY + bh)
-        drawActionBtn(canvas, rectRematch, "REWANŻ", true, Color.rgb(232, 118, 32))
-        drawActionBtn(canvas, rectBackMenu, "MENU", true, Color.rgb(68, 72, 112))
+        val bw = cw * 0.36f
+        val bh = 44f * u
+        val btnY = ct + ch - bh - 14f * u
+        rectRematch.set(viewW * 0.5f - bw - 10f * u, btnY, viewW * 0.5f - 10f * u, btnY + bh)
+        rectBackMenu.set(viewW * 0.5f + 10f * u, btnY, viewW * 0.5f + bw + 10f * u, btnY + bh)
+        drawActionBtn(canvas, rectRematch, "REWANŻ", true, Color.rgb(232, 118, 32), 16f * u)
+        drawActionBtn(canvas, rectBackMenu, "MENU", true, Color.rgb(68, 72, 112), 16f * u)
     }
 
-    fun onTouch(ev: MotionEvent, camScale: Float): Boolean {
+    private fun hitWithPad(r: RectF, x: Float, y: Float, pad: Float): Boolean =
+        x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad
+
+    fun onTouch(ev: MotionEvent, cam: GameRenderer.CameraTransform): Boolean {
+        val action = ev.actionMasked
+        val idx = ev.actionIndex
         val x = ev.x
         val y = ev.y
-        val action = ev.actionMasked
 
         if (engine.screen == AppScreen.MENU) {
             if (action == MotionEvent.ACTION_DOWN) {
@@ -664,7 +883,7 @@ class HudAndMenu(private val engine: GameEngine) {
                     return true
                 }
                 for ((id, r) in menuButtons) {
-                    if (r.contains(x, y)) {
+                    if (hitWithPad(r, x, y, 5f * u)) {
                         handleMenuButton(id)
                         return true
                     }
@@ -689,157 +908,287 @@ class HudAndMenu(private val engine: GameEngine) {
             return true
         }
 
-        // Weapon drawer consumes all touches while open
+        // Szuflada broni pochłania wszystkie dotknięcia i poprawnie odróżnia klik od przewijania
         if (engine.weaponDrawerOpen) {
+            val touchSlop = 16f * u
             when (action) {
                 MotionEvent.ACTION_DOWN -> {
                     draggingDrawer = true
+                    drawerStartY = y
                     lastDrawerTouchY = y
                     drawerTouchMoved = false
+                    pressedWeaponId = weaponCardRects.firstOrNull { it.second.contains(x, y) }?.first
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (draggingDrawer) {
-                        val dy = lastDrawerTouchY - y
-                        if (abs(dy) > 6f) drawerTouchMoved = true
-                        drawerScrollY = (drawerScrollY + dy).coerceIn(0f, maxDrawerScroll)
+                        if (abs(y - drawerStartY) > touchSlop) {
+                            drawerTouchMoved = true
+                            pressedWeaponId = null
+                        }
+                        if (drawerTouchMoved) {
+                            val dy = lastDrawerTouchY - y
+                            drawerScrollY = (drawerScrollY + dy).coerceIn(0f, maxDrawerScroll)
+                        }
                         lastDrawerTouchY = y
                     }
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (!drawerTouchMoved) {
-                        if (drawerCloseRect.contains(x, y) || !drawerRect.contains(x, y)) {
+                MotionEvent.ACTION_UP -> {
+                    if (draggingDrawer && !drawerTouchMoved) {
+                        if (hitWithPad(drawerCloseRect, x, y, 8f * u) || !drawerRect.contains(x, y)) {
                             engine.weaponDrawerOpen = false
                             engine.sound.playClick()
                         } else {
-                            for ((wid, r) in weaponCardRects) {
-                                if (r.contains(x, y)) {
-                                    engine.activeTank()?.selectedWeapon = wid
+                            val hit = weaponCardRects.firstOrNull { it.second.contains(x, y) }
+                            val t = engine.activeTank()
+                            if (hit != null && t != null) {
+                                if (t.hasAmmo(hit.first)) {
+                                    t.selectedWeapon = hit.first
                                     engine.weaponDrawerOpen = false
                                     engine.sound.playClick()
-                                    break
+                                } else {
+                                    engine.showBanner("Brak amunicji — zbieraj zrzuty!")
                                 }
                             }
                         }
                     }
                     draggingDrawer = false
+                    pressedWeaponId = null
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    draggingDrawer = false
+                    pressedWeaponId = null
                 }
             }
             return true
         }
 
-        // Top utility bar
-        if (action == MotionEvent.ACTION_DOWN) {
-            if (rectBtnZoom.contains(x, y)) {
-                engine.overviewZoom = !engine.overviewZoom
-                engine.userPanning = false
-                engine.sound.playClick()
-                return true
-            }
-            if (rectBtnSpeed.contains(x, y)) {
-                engine.botSpeedMultiplier = if (engine.botSpeedMultiplier > 1f) 1f else 2f
-                engine.sound.playClick()
-                return true
-            }
-            if (rectBtnMute.contains(x, y)) {
-                engine.sound.muted = !engine.sound.muted
-                return true
-            }
-            if (rectBtnMenu.contains(x, y)) {
-                engine.sound.playClick()
-                engine.startDemoBackground()
-                return true
-            }
+        // Dwa palce na polu bitwy = przesuwanie mapy
+        if (action == MotionEvent.ACTION_POINTER_DOWN && ev.pointerCount >= 2 &&
+            !draggingAngle && !draggingPower && holdingMoveDir == 0f
+        ) {
+            touchAiming = false
+            aimEngaged = false
+            panningMap = true
+            lastPanX = (ev.getX(0) + ev.getX(1)) * 0.5f
+            lastPanY = (ev.getY(0) + ev.getY(1)) * 0.5f
+            return true
+        }
+
+        if (panningMap && ev.pointerCount >= 2 && action == MotionEvent.ACTION_MOVE) {
+            val mx = (ev.getX(0) + ev.getX(1)) * 0.5f
+            val my = (ev.getY(0) + ev.getY(1)) * 0.5f
+            panCameraBy(lastPanX - mx, lastPanY - my, cam.scale)
+            lastPanX = mx
+            lastPanY = my
+            return true
         }
 
         val t = engine.activeTank()
         val canAct = engine.phase == TurnPhase.AIMING && t != null && !t.isBot
+        val pad = 5f * u
 
-        // Bottom console controls
-        if (y >= viewH - hudH) {
-            if (!canAct || t == null) return true
-            when (action) {
-                MotionEvent.ACTION_DOWN -> {
-                    when {
-                        rectMoveL.contains(x, y) -> holdingMoveDir = -1f
-                        rectMoveR.contains(x, y) -> holdingMoveDir = 1f
-                        rectWeaponBtn.contains(x, y) -> {
-                            engine.weaponDrawerOpen = true
-                            drawerScrollY = 0f
-                            engine.sound.playClick()
-                        }
-                        rectFireBtn.contains(x, y) -> engine.fireActiveWeapon()
-                        rectAngleMinus.contains(x, y) -> {
-                            t.angleDeg = (t.angleDeg - 1f).coerceIn(0f, 180f)
-                        }
-                        rectAnglePlus.contains(x, y) -> {
-                            t.angleDeg = (t.angleDeg + 1f).coerceIn(0f, 180f)
-                        }
-                        rectPowerMinus.contains(x, y) -> {
-                            t.power = (t.power - 1f).coerceIn(10f, 100f)
-                        }
-                        rectPowerPlus.contains(x, y) -> {
-                            t.power = (t.power + 1f).coerceIn(10f, 100f)
-                        }
-                        rectAngleTrack.contains(x, y) -> {
-                            draggingAngle = true
-                            applyAngleTrack(t, x)
-                        }
-                        rectPowerTrack.contains(x, y) -> {
-                            draggingPower = true
-                            applyPowerTrack(t, x)
-                        }
-                    }
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (draggingAngle) applyAngleTrack(t, x)
-                    if (draggingPower) applyPowerTrack(t, x)
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    holdingMoveDir = 0f
-                    draggingAngle = false
-                    draggingPower = false
-                }
-            }
-            return true
-        }
-
-        // Playfield drag-to-pan camera on large maps!
         when (action) {
             MotionEvent.ACTION_DOWN -> {
-                panningMap = true
-                lastPanX = x
-                lastPanY = y
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (panningMap && !engine.overviewZoom) {
-                    val dx = (lastPanX - x) / maxOf(0.25f, camScale)
-                    val dy = (lastPanY - y) / maxOf(0.25f, camScale)
-                    engine.userPanning = true
-                    engine.targetCamX = (engine.targetCamX + dx).coerceIn(0f, engine.terrain.width.toFloat())
-                    engine.targetCamY = (engine.targetCamY + dy).coerceIn(0f, engine.terrain.height.toFloat())
-                    engine.camX = engine.targetCamX
-                    engine.camY = engine.targetCamY
+                activeControlPointer = ev.getPointerId(idx)
+                weaponBtnPressed = false
+
+                // 1. Górne przyciski narzędzi
+                when {
+                    hitWithPad(rectBtnAimPan, x, y, pad) -> {
+                        panMode = !panMode
+                        engine.sound.playClick()
+                        return true
+                    }
+                    hitWithPad(rectBtnZoom, x, y, pad) -> {
+                        engine.overviewZoom = !engine.overviewZoom
+                        engine.userPanning = false
+                        engine.sound.playClick()
+                        return true
+                    }
+                    hitWithPad(rectBtnSpeed, x, y, pad) -> {
+                        engine.botSpeedMultiplier = if (engine.botSpeedMultiplier > 1f) 1f else 2f
+                        engine.sound.playClick()
+                        return true
+                    }
+                    hitWithPad(rectBtnMute, x, y, pad) -> {
+                        engine.sound.muted = !engine.sound.muted
+                        return true
+                    }
+                    hitWithPad(rectBtnMenu, x, y, pad) -> {
+                        engine.sound.playClick()
+                        engine.startDemoBackground()
+                        return true
+                    }
+                }
+
+                // 2. Panele pionowe (KĄT po lewej, SIŁA po prawej)
+                if (leftRailRect.contains(x, y)) {
+                    if (canAct && t != null) {
+                        when {
+                            hitWithPad(rectAnglePlus, x, y, pad) -> {
+                                t.angleDeg = (t.angleDeg + 1f).coerceIn(0f, 180f)
+                                holdingAngleDir = 1f
+                                stepHoldDelay = 0.28f
+                                stepRepeatTimer = 0f
+                            }
+                            hitWithPad(rectAngleMinus, x, y, pad) -> {
+                                t.angleDeg = (t.angleDeg - 1f).coerceIn(0f, 180f)
+                                holdingAngleDir = -1f
+                                stepHoldDelay = 0.28f
+                                stepRepeatTimer = 0f
+                            }
+                            else -> {
+                                draggingAngle = true
+                                applyAngleTrack(t, y)
+                            }
+                        }
+                    }
+                    return true
+                }
+
+                if (rightRailRect.contains(x, y)) {
+                    if (canAct && t != null) {
+                        when {
+                            hitWithPad(rectPowerPlus, x, y, pad) -> {
+                                t.power = (t.power + 1f).coerceIn(10f, 100f)
+                                holdingPowerDir = 1f
+                                stepHoldDelay = 0.28f
+                                stepRepeatTimer = 0f
+                            }
+                            hitWithPad(rectPowerMinus, x, y, pad) -> {
+                                t.power = (t.power - 1f).coerceIn(10f, 100f)
+                                holdingPowerDir = -1f
+                                stepHoldDelay = 0.28f
+                                stepRepeatTimer = 0f
+                            }
+                            else -> {
+                                draggingPower = true
+                                applyPowerTrack(t, y)
+                            }
+                        }
+                    }
+                    return true
+                }
+
+                // 3. Dolny pasek akcji
+                when {
+                    hitWithPad(rectMoveL, x, y, pad) -> {
+                        if (canAct) holdingMoveDir = -1f
+                        return true
+                    }
+                    hitWithPad(rectMoveR, x, y, pad) -> {
+                        if (canAct) holdingMoveDir = 1f
+                        return true
+                    }
+                    hitWithPad(rectWeaponBtn, x, y, pad) -> {
+                        // Otwieramy dopiero na ACTION_UP, żeby puszczenie palca nie zamknęło okna!
+                        if (canAct) weaponBtnPressed = true
+                        return true
+                    }
+                    hitWithPad(rectFireBtn, x, y, pad) -> {
+                        if (canAct) engine.fireActiveWeapon()
+                        return true
+                    }
+                }
+
+                // 4. Pole gry: celowanie palcem albo przesuwanie mapy
+                if (canAct && t != null && !panMode) {
+                    val pivotSX = t.x * cam.scale + cam.offsetX
+                    val pivotSY = (t.y - 16f) * cam.scale + cam.offsetY
+                    touchAiming = true
+                    aimStartX = x
+                    aimStartY = y
+                    aimFingerX = x
+                    aimFingerY = y
+                    aimEngaged = hypot(x - pivotSX, y - pivotSY) < 85f * u
+                    if (aimEngaged) applyTouchAim(t, x, y, cam)
+                } else {
+                    panningMap = true
                     lastPanX = x
                     lastPanY = y
                 }
             }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (ev.getPointerId(idx) != activeControlPointer && !panningMap) return true
+                if (canAct && t != null) {
+                    if (draggingAngle) applyAngleTrack(t, y)
+                    if (draggingPower) applyPowerTrack(t, y)
+                    if (weaponBtnPressed && !hitWithPad(rectWeaponBtn, x, y, 14f * u)) {
+                        weaponBtnPressed = false
+                    }
+                    if (touchAiming) {
+                        aimFingerX = x
+                        aimFingerY = y
+                        if (!aimEngaged && hypot(x - aimStartX, y - aimStartY) > 6f * u) {
+                            aimEngaged = true
+                        }
+                        if (aimEngaged) applyTouchAim(t, x, y, cam)
+                    }
+                }
+                if (panningMap) {
+                    panCameraBy(lastPanX - x, lastPanY - y, cam.scale)
+                    lastPanX = x
+                    lastPanY = y
+                }
+            }
+
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                holdingMoveDir = 0f
-                draggingAngle = false
-                draggingPower = false
-                panningMap = false
+                if (action == MotionEvent.ACTION_UP && weaponBtnPressed && canAct && hitWithPad(rectWeaponBtn, x, y, 14f * u)) {
+                    engine.weaponDrawerOpen = true
+                    drawerScrollY = 0f
+                    pressedWeaponId = null
+                    engine.sound.playClick()
+                }
+                resetControls()
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (ev.pointerCount <= 2 && panningMap) {
+                    panningMap = false
+                }
             }
         }
         return true
     }
 
-    private fun applyAngleTrack(t: Tank, x: Float) {
-        val frac = ((x - rectAngleTrack.left) / maxOf(1f, rectAngleTrack.width())).coerceIn(0f, 1f)
+    private fun panCameraBy(dxScreen: Float, dyScreen: Float, camScale: Float) {
+        if (engine.overviewZoom) return
+        val s = maxOf(0.25f, camScale)
+        engine.userPanning = true
+        engine.targetCamX = (engine.targetCamX + dxScreen / s).coerceIn(0f, engine.terrain.width.toFloat())
+        engine.targetCamY = (engine.targetCamY + dyScreen / s).coerceIn(0f, engine.terrain.height.toFloat())
+        engine.camX = engine.targetCamX
+        engine.camY = engine.targetCamY
+    }
+
+    private fun applyTouchAim(t: Tank, fingerX: Float, fingerY: Float, cam: GameRenderer.CameraTransform) {
+        val pivotSX = t.x * cam.scale + cam.offsetX
+        val pivotSY = (t.y - 16f) * cam.scale + cam.offsetY
+        val dx = fingerX - pivotSX
+        val dy = pivotSY - fingerY
+
+        val deg = if (dy >= 0f) {
+            (atan2(dy, dx) * 180f / PI.toFloat()).coerceIn(0f, 180f)
+        } else {
+            if (dx >= 0f) 0f else 180f
+        }
+        t.angleDeg = deg
+
+        val dist = hypot(dx, dy)
+        val minD = 20f * u
+        val maxD = minOf(viewW, viewH) * 0.42f
+        val frac = ((dist - minD) / maxOf(1f, maxD - minD)).coerceIn(0f, 1f)
+        t.power = (10f + frac * 90f).coerceIn(10f, 100f)
+    }
+
+    private fun applyAngleTrack(t: Tank, y: Float) {
+        val frac = ((rectAngleTrack.bottom - y) / maxOf(1f, rectAngleTrack.height())).coerceIn(0f, 1f)
         t.angleDeg = (frac * 180f).coerceIn(0f, 180f)
     }
 
-    private fun applyPowerTrack(t: Tank, x: Float) {
-        val frac = ((x - rectPowerTrack.left) / maxOf(1f, rectPowerTrack.width())).coerceIn(0f, 1f)
+    private fun applyPowerTrack(t: Tank, y: Float) {
+        val frac = ((rectPowerTrack.bottom - y) / maxOf(1f, rectPowerTrack.height())).coerceIn(0f, 1f)
         t.power = (10f + frac * 90f).coerceIn(10f, 100f)
     }
 
