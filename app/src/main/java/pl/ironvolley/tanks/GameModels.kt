@@ -309,3 +309,14 @@ class FloatingText(
     val maxLife: Float = 1.35f,
     val scale: Float = 1f
 )
+
+class MuzzleBlast(
+    val x: Float,
+    val y: Float,
+    val angleRad: Float,
+    var life: Float,
+    val maxLife: Float,
+    val scale: Float,
+    val colorCore: Int,
+    val colorOuter: Int
+)
