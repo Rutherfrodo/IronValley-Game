@@ -40,7 +40,7 @@ class Terrain(val width: Int, val height: Int, val theme: BiomeTheme) {
     private val rimPaint = Paint().apply {
         isAntiAlias = true
         style = Paint.Style.STROKE
-        strokeWidth = 5f
+        strokeWidth = 6f
     }
 
     init {
@@ -84,7 +84,8 @@ class Terrain(val width: Int, val height: Int, val theme: BiomeTheme) {
 
         for (x in 0 until width) {
             val sy = surfaceY[x]
-            val bandWave = (sin(x * 0.025) * 10.0 + cos(x * 0.008) * 18.0).toInt()
+            val grassThickness = 11 + (sin(x * 0.14) * 2.0 + cos(x * 0.37) * 1.4).toInt()
+            val bottomWave = (sin(x * 0.025) * 6.0 + cos(x * 0.008) * 9.0).toInt()
             for (y in sy until height) {
                 val depth = y - sy
                 val idx = y * width + x
@@ -92,34 +93,53 @@ class Terrain(val width: Int, val height: Int, val theme: BiomeTheme) {
 
                 val grain = ((x * 37 + y * 17) xor (x * 13 - y * 29)) and 15
                 val grainOff = (grain - 7) * 2
+                // Subtelne naturalne ziarenka / kamyczki (bez pasów!)
+                val hash = (x * 73856093 xor y * 19349663) and 255
+                val speckle = when {
+                    hash == 0 || hash == 1 -> 14
+                    hash == 2 || hash == 3 -> -14
+                    hash < 18 -> 5
+                    hash > 240 -> -6
+                    else -> 0
+                }
 
                 val r: Int; val g: Int; val b: Int
                 when {
                     depth <= 4 -> {
                         r = gTopR + grainOff; g = gTopG + grainOff; b = gTopB + grainOff
                     }
-                    depth <= 12 -> {
-                        val t = (depth - 4) / 8f
-                        r = (gTopR * (1 - t) + gEdR * t).toInt() + grainOff
-                        g = (gTopG * (1 - t) + gEdG * t).toInt() + grainOff
-                        b = (gTopB * (1 - t) + gEdB * t).toInt() + grainOff
+                    depth <= grassThickness -> {
+                        val t = (depth - 4).toFloat() / maxOf(1, grassThickness - 4)
+                        r = (gTopR * (1f - t) + gEdR * t).toInt() + grainOff / 2
+                        g = (gTopG * (1f - t) + gEdG * t).toInt() + grainOff / 2
+                        b = (gTopB * (1f - t) + gEdB * t).toInt() + grainOff / 2
                     }
-                    y > height - 48 + bandWave / 3 -> {
+                    depth <= grassThickness + 5 -> {
+                        // Cienkie, miękkie przejście z trawy w brązową ziemię (cień darni)
+                        val t = (depth - grassThickness).toFloat() / 5f
+                        val soilR = dMR * 0.80f
+                        val soilG = dMG * 0.80f
+                        val soilB = dMB * 0.80f
+                        r = (gEdR * (1f - t) + soilR * t).toInt() + grainOff / 2
+                        g = (gEdG * (1f - t) + soilG * t).toInt() + grainOff / 2
+                        b = (gEdB * (1f - t) + soilB * t).toInt() + grainOff / 2
+                    }
+                    y > height - 42 + bottomWave -> {
                         val glow = if (theme.hasEmbers && ((x / 12 + y / 10) % 5 == 0)) 36 else 0
                         r = bR + grainOff + glow; g = bG + grainOff; b = bB + grainOff
                     }
                     else -> {
-                        // Stratified diagonal rock bands (upgraded homage to classic layered earth)
-                        val strata = ((depth + bandWave) / 22) % 2 == 0
-                        val shade = 1f - (depth.toFloat() / (height * 0.9f)).coerceIn(0f, 0.42f)
-                        val br = if (strata) dMR else dBR
-                        val bg = if (strata) dMG else dBG
-                        val bb = if (strata) dMB else dBB
-                        // Crisp thin highlight seam at strata transitions
-                        val seam = if (((depth + bandWave) % 22) == 0) 18 else 0
-                        r = (br * shade).toInt() + grainOff + seam
-                        g = (bg * shade).toInt() + grainOff + seam
-                        b = (bb * shade).toInt() + grainOff + seam
+                        // Jednolita, naturalna ziemia z łagodnym ściemnianiem w głąb (zero pasów)
+                        val depthFrac = ((depth - grassThickness).toFloat() / (height * 0.62f)).coerceIn(0f, 1f)
+                        val mottle = ((sin(x * 0.031 + y * 0.019) + cos(x * 0.017 - y * 0.027)) * 0.5 + 0.5).toFloat()
+                        val mix = (depthFrac * 0.72f + mottle * 0.28f).coerceIn(0f, 1f)
+                        val baseR = dMR * (1f - mix) + dBR * mix
+                        val baseG = dMG * (1f - mix) + dBG * mix
+                        val baseB = dMB * (1f - mix) + dBB * mix
+                        val shade = 1f - depthFrac * 0.22f
+                        r = (baseR * shade).toInt() + grainOff + speckle
+                        g = (baseG * shade).toInt() + grainOff + speckle
+                        b = (baseB * shade).toInt() + grainOff + speckle
                     }
                 }
                 pixels[idx] = Color.argb(
@@ -200,11 +220,9 @@ class Terrain(val width: Int, val height: Int, val theme: BiomeTheme) {
             }
         }
 
-        // Scorch ring painted strictly onto remaining solid pixels around the crater
         scorchPaint.color = scorchColor
         scorchPaint.strokeWidth = maxOf(6f, radius * 0.24f)
         canvas.drawCircle(cx, cy, radius + scorchPaint.strokeWidth * 0.35f, scorchPaint)
-        // Clear exact circle interior
         canvas.drawCircle(cx, cy, radius, clearPaint)
     }
 
@@ -240,11 +258,10 @@ class Terrain(val width: Int, val height: Int, val theme: BiomeTheme) {
                 }
             }
         }
-        // Rich dirt + moss top rim
         fillPaint.color = theme.dirtMain
         canvas.drawCircle(cx, cy, radius, fillPaint)
-        fillPaint.color = theme.dirtBand
-        canvas.drawCircle(cx, cy + radius * 0.22f, radius * 0.78f, fillPaint)
+        fillPaint.color = Color.argb(55, Color.red(theme.dirtBand), Color.green(theme.dirtBand), Color.blue(theme.dirtBand))
+        canvas.drawCircle(cx, cy + radius * 0.2f, radius * 0.8f, fillPaint)
         rimPaint.color = theme.grassTop
         canvas.drawArc(
             cx - radius, cy - radius, cx + radius, cy + radius,
