@@ -25,18 +25,54 @@ class GameRenderer {
     private val trailPath = Path()
     private val blastPath = Path()
     private val tmpRect = RectF()
-    private var cachedSkyBiome: BiomeTheme? = null
-    private var cachedSkyH: Float = 0f
-    private var skyShader: LinearGradient? = null
 
-    data class CameraTransform(val scale: Float, val offsetX: Float, val offsetY: Float, val playH: Float)
+    private var cachedBgBiome: BiomeTheme? = null
+    private var cachedBgH: Float = 0f
+    private var bgSkyShader: LinearGradient? = null
 
-    fun computeCamera(engine: GameEngine, viewW: Float, viewH: Float, hudH: Float): CameraTransform {
-        val playH = maxOf(100f, viewH - hudH)
+    private var cachedPlayBiome: BiomeTheme? = null
+    private var cachedPlayTop: Float = -1f
+    private var cachedPlayBottom: Float = -1f
+    private var playSkyShader: LinearGradient? = null
+
+    data class CameraTransform(
+        val scale: Float,
+        val offsetX: Float,
+        val offsetY: Float,
+        val playLeft: Float,
+        val playTop: Float,
+        val playRight: Float,
+        val playBottom: Float
+    ) {
+        val playW: Float get() = maxOf(1f, playRight - playLeft)
+        val playH: Float get() = maxOf(1f, playBottom - playTop)
+    }
+
+    fun computeCamera(
+        engine: GameEngine,
+        viewW: Float,
+        viewH: Float,
+        safeRect: RectF? = null
+    ): CameraTransform {
+        val useSafe = viewW >= 100f && viewH >= 100f &&
+            safeRect != null &&
+            safeRect.width() >= 100f &&
+            safeRect.height() >= 100f
+
+        val playLeft = if (useSafe && safeRect != null) safeRect.left.coerceIn(0f, viewW - 100f) else 0f
+        val playTop = if (useSafe && safeRect != null) safeRect.top.coerceIn(0f, viewH - 100f) else 0f
+        val playRight = if (useSafe && safeRect != null) safeRect.right.coerceIn(playLeft + 100f, viewW) else viewW
+        val playBottom = if (useSafe && safeRect != null) safeRect.bottom.coerceIn(playTop + 100f, viewH) else viewH
+
+        val playW = maxOf(100f, playRight - playLeft)
+        val playH = maxOf(100f, playBottom - playTop)
+        val playCenterX = playLeft + playW * 0.5f
+        val playCenterY = playTop + playH * 0.5f
+
         val tw = engine.terrain.width.toFloat()
         val th = engine.terrain.height.toFloat()
 
-        val fitScaleX = viewW / tw
+        val fitScaleX = playW / tw
         val fitScaleY = playH / th
         val baseScale = if (engine.overviewZoom || engine.screen == AppScreen.MENU) {
             minOf(fitScaleX, fitScaleY)
@@ -45,7 +81,7 @@ class GameRenderer {
         }
         val scale = if (engine.overviewZoom) minOf(fitScaleX, fitScaleY) else maxOf(baseScale, fitScaleY)
 
-        val visibleW = viewW / scale
+        val visibleW = playW / scale
         val visibleH = playH / scale
 
         val minCX = minOf(tw * 0.5f, visibleW * 0.5f)
@@ -63,35 +99,72 @@ class GameRenderer {
         val shakeX = if (engine.shakeMag > 0.2f) (Math.random().toFloat() - 0.5f) * 2f * engine.shakeMag else 0f
         val shakeY = if (engine.shakeMag > 0.2f) (Math.random().toFloat() - 0.5f) * 2f * engine.shakeMag else 0f
 
-        val offsetX = viewW * 0.5f - clampedCX * scale + shakeX
-        val offsetY = playH * 0.5f - clampedCY * scale + shakeY
-        return CameraTransform(scale, offsetX, offsetY, playH)
+        val offsetX = playCenterX - clampedCX * scale + shakeX
+        val offsetY = playCenterY - clampedCY * scale + shakeY
+        return CameraTransform(scale, offsetX, offsetY, playLeft, playTop, playRight, playBottom)
     }
 
-    fun renderWorld(canvas: Canvas, engine: GameEngine, viewW: Float, viewH: Float, hudH: Float): CameraTransform {
+    fun renderWorld(
+        canvas: Canvas,
+        engine: GameEngine,
+        viewW: Float,
+        viewH: Float,
+        safeRect: RectF? = null
+    ): CameraTransform {
         val theme = engine.activeBiome
-        val cam = computeCamera(engine, viewW, viewH, hudH)
+        val cam = computeCamera(engine, viewW, viewH, safeRect)
+        val isInset = engine.screen == AppScreen.PLAYING &&
+            (cam.playLeft > 0.5f || cam.playTop > 0.5f || cam.playRight < viewW - 0.5f || cam.playBottom < viewH - 0.5f)
 
-        if (cachedSkyBiome != theme || abs(cachedSkyH - cam.playH) > 2f) {
-            cachedSkyBiome = theme
-            cachedSkyH = cam.playH
-            skyShader = LinearGradient(
+        // Pełnoekranowe tło (pod paskami i panelami UI)
+        if (cachedBgBiome != theme || abs(cachedBgH - viewH) > 2f) {
+            cachedBgBiome = theme
+            cachedBgH = viewH
+            bgSkyShader = LinearGradient(
                 0f, 0f, 0f, viewH,
                 intArrayOf(theme.skyTop, theme.skyMid, theme.skyBottom),
                 floatArrayOf(0f, 0.55f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
-        paint.shader = skyShader
+        paint.shader = bgSkyShader
         paint.style = Paint.Style.FILL
         canvas.drawRect(0f, 0f, viewW, viewH, paint)
         paint.shader = null
 
-        drawSkyDetails(canvas, engine, theme, viewW, cam.playH)
-        drawParallaxHills(canvas, engine, theme, viewW, cam.playH)
+        if (isInset) {
+            paint.color = Color.argb(145, 6, 8, 18)
+            canvas.drawRect(0f, 0f, viewW, viewH, paint)
+        }
+
+        // Cała scena (niebo, wzgórza, teren, czołgi, efekty) przycięta dokładnie do bezpiecznego pola gry
+        canvas.save()
+        canvas.clipRect(cam.playLeft, cam.playTop, cam.playRight, cam.playBottom)
+
+        if (isInset) {
+            if (cachedPlayBiome != theme || abs(cachedPlayTop - cam.playTop) > 2f || abs(cachedPlayBottom - cam.playBottom) > 2f) {
+                cachedPlayBiome = theme
+                cachedPlayTop = cam.playTop
+                cachedPlayBottom = cam.playBottom
+                playSkyShader = LinearGradient(
+                    0f, cam.playTop, 0f, cam.playBottom,
+                    intArrayOf(theme.skyTop, theme.skyMid, theme.skyBottom),
+                    floatArrayOf(0f, 0.58f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            paint.shader = playSkyShader
+            paint.style = Paint.Style.FILL
+            canvas.drawRect(cam.playLeft, cam.playTop, cam.playRight, cam.playBottom, paint)
+            paint.shader = null
+        }
 
         canvas.save()
-        canvas.clipRect(0f, 0f, viewW, viewH)
+        canvas.translate(cam.playLeft, cam.playTop)
+        drawSkyDetails(canvas, engine, theme, cam.playW, cam.playH)
+        drawParallaxHills(canvas, engine, theme, cam.playW, cam.playH)
+        canvas.restore()
+
         canvas.translate(cam.offsetX, cam.offsetY)
         canvas.scale(cam.scale, cam.scale)
 
@@ -159,6 +232,17 @@ class GameRenderer {
         }
 
         canvas.restore()
+
+        if (isInset) {
+            strokePaint.color = Color.argb(
+                125,
+                Color.red(theme.accentGlow),
+                Color.green(theme.accentGlow),
+                Color.blue(theme.accentGlow)
+            )
+            strokePaint.strokeWidth = 2f
+            canvas.drawRect(cam.playLeft, cam.playTop, cam.playRight, cam.playBottom, strokePaint)
+        }
         return cam
     }
 
