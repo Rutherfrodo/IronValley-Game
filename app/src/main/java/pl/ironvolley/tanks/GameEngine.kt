@@ -182,7 +182,7 @@ class GameEngine(val sound: SoundEngine) {
         spawnSupplyCrates(1)
     }
 
-    private  setupTankStart(t: Tank, rawX: Float) {
+    private fun setupTankStart(t: Tank, rawX: Float) {
         t.x = rawX.coerceIn(75f, (terrain.width - 75).toFloat())
         // Slightly flatten ground right underneath spawn for neat placement
         val sy = terrain.findSurfaceY(t.x).toFloat()
@@ -204,14 +204,14 @@ class GameEngine(val sound: SoundEngine) {
         t.selectedWeapon = WeaponId.STANDARD
     }
 
-     activeTank(): Tank? = tanks.getOrNull(currentTankIndex)?.takeIf { it.alive }
+    fun activeTank(): Tank? = tanks.getOrNull(currentTankIndex)?.takeIf { it.alive }
 
-    private  rollWind() {
+    private fun rollWind() {
         val m = config.windMode.maxWind
         wind = if (m <= 0f) 0f else (Random.nextFloat() * 2f - 1f) * m
     }
 
-    private  beginTurn(index: Int) {
+    private fun beginTurn(index: Int) {
         currentTankIndex = index
         val t = activeTank() ?: return
         t.maxMoveFuel = if (t.frozenTurns > 0) {
