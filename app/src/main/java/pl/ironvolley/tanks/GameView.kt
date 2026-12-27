@@ -14,7 +14,7 @@ class GameView(context: Context) : View(context) {
 
     private var lastFrameNanos = 0L
     private var paused = false
-    private var lastCamScale = 1f
+    private var lastCam = GameRenderer.CameraTransform(1f, 0f, 0f, 720f)
 
     init {
         isFocusable = true
@@ -35,6 +35,7 @@ class GameView(context: Context) : View(context) {
         lastFrameNanos = now
 
         if (!paused) {
+            hud.update(dt)
             if (hud.holdingMoveDir != 0f) {
                 engine.moveActiveTank(hud.holdingMoveDir, dt)
             }
@@ -44,8 +45,8 @@ class GameView(context: Context) : View(context) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w > 0f && h > 0f) {
-            val cam = renderer.renderWorld(canvas, engine, w, h, hud.hudH)
-            lastCamScale = cam.scale
+            val cam = renderer.renderWorld(canvas, engine, w, h, hud.bottomSafeH)
+            lastCam = cam
             hud.draw(canvas, cam)
         }
 
@@ -55,12 +56,12 @@ class GameView(context: Context) : View(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        return hud.onTouch(event, lastCamScale)
+        return hud.onTouch(event, lastCam)
     }
 
     fun onHostPause() {
         paused = true
-        hud.holdingMoveDir = 0f
+        hud.resetControls()
     }
 
     fun onHostResume() {
