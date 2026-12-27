@@ -36,6 +36,9 @@ class HudAndMenu(private val engine: GameEngine) {
     var topBarH = 110f
     var bottomSafeH = 178f
 
+    // Bezpieczny prostokąt pola gry (niezasłaniany przez przyciski i paski UI)
+    val playAreaRect = RectF()
+
     // Panele pionowe (KĄT po lewej, SIŁA po prawej)
     private val leftRailRect = RectF()
     private val rightRailRect = RectF()
@@ -208,6 +211,15 @@ class HudAndMenu(private val engine: GameEngine) {
         rectBtnSpeed.set(rx - iconW, ty, rx, ty + iconH); rx -= iconW + topGap
         rectBtnZoom.set(rx - iconW * 1.12f, ty, rx, ty + iconH); rx -= iconW * 1.12f + topGap
         rectBtnAimPan.set(rx - iconW * 1.12f, ty, rx, ty + iconH)
+
+        // Obszar pola gry wolny od pasków i wszystkich przycisków UI
+        val uiGap = 6f * u
+        val statusBarBottom = topBarH + 35f * u // topBarH + 5u + 30u (drawTopStatusAndMoveBar)
+        val pLeft = leftRailRect.right + uiGap
+        val pTop = statusBarBottom + uiGap
+        val pRight = maxOf(pLeft + 100f, rightRailRect.left - uiGap)
+        val pBottom = maxOf(pTop + 100f, dockTop - uiGap)
+        playAreaRect.set(pLeft, pTop, pRight, pBottom)
     }
 
     private fun layoutVerticalRail(rail: RectF, plus: RectF, track: RectF, minus: RectF) {
@@ -295,7 +307,7 @@ class HudAndMenu(private val engine: GameEngine) {
         val pillW = 128f * u
         val pillH = 30f * u
         val px = aimFingerX.coerceIn(pillW * 0.5f + 10f * u, viewW - pillW * 0.5f - 10f * u)
-        val py = (aimFingerY - 46f * u).coerceAtLeast(topBarH + 40f * u)
+        val py = (aimFingerY - 46f * u).coerceAtLeast(playAreaRect.top + 18f * u)
         tmpRect.set(px - pillW * 0.5f, py - pillH * 0.5f, px + pillW * 0.5f, py + pillH * 0.5f)
         paint.color = Color.argb(230, 14, 16, 30)
         canvas.drawRoundRect(tmpRect, pillH * 0.5f, pillH * 0.5f, paint)
@@ -685,7 +697,7 @@ class HudAndMenu(private val engine: GameEngine) {
         val a = (minOf(1f, engine.bannerTimer * 1.4f) * 238).toInt()
         val bw = minOf(viewW * 0.56f, 360f * u)
         val bh = 34f * u
-        val top = topBarH + 40f * u
+        val top = playAreaRect.top + 8f * u
         tmpRect.set(viewW * 0.5f - bw * 0.5f, top, viewW * 0.5f + bw * 0.5f, top + bh)
         paint.color = Color.argb((a * 0.88f).toInt(), 20, 14, 42)
         canvas.drawRoundRect(tmpRect, bh * 0.5f, bh * 0.5f, paint)
