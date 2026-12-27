@@ -1,18 +1,38 @@
 package pl.ironvolley.tanks
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.SoundPool
 import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.random.Random
 
-class SoundEngine {
+/**
+ * Własny dźwięk wystrzału wrzuć do:
+ *   app/src/main/res/raw/tank_fire.wav   (lub .ogg / .mp3 — tylko jeden plik o nazwie "tank_fire")
+ * Dopóki pliku nie ma w repozytorium, gra automatycznie odtwarza dźwięk proceduralny (shootPcm).
+ */
+class SoundEngine(context: Context) {
     var muted: Boolean = false
     private val sampleRate = 22050
     private val executor = Executors.newCachedThreadPool()
+
+    private val soundPool: SoundPool = SoundPool.Builder()
+        .setMaxStreams(4)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+        )
+        .build()
+
+    private var shootSoundId: Int = 0
+    @Volatile private var shootLoaded: Boolean = false
 
     private val shootPcm = synthShoot()
     private val boomSmallPcm = synthExplosion(0.32f, 110f, 0.7f)
@@ -25,7 +45,34 @@ class SoundEngine {
     private val teleportPcm = synthSweep(220f, 1400f, 0.32f, 0.5f)
     private val thunderPcm = synthExplosion(0.45f, 220f, 0.85f)
 
-    fun playShoot() = play(shootPcm)
+    init {
+        try {
+            soundPool.setOnLoadCompleteListener { _, sampleId, status ->
+                if (status == 0 && sampleId == shootSoundId) {
+                    shootLoaded = true
+                }
+            }
+            // Bezpieczne odwołanie do app/src/main/res/raw/tank_fire.(wav|ogg|mp3)
+            val resId = context.resources.getIdentifier("tank_fire", "raw", context.packageName)
+            if (resId != 0) {
+                shootSoundId = soundPool.load(context, resId, 1)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun playShoot() {
+        if (muted) return
+        if (shootLoaded && shootSoundId != 0) {
+            try {
+                val streamId = soundPool.play(shootSoundId, 1f, 1f, 1, 0, 1f)
+                if (streamId != 0) return
+            } catch (_: Throwable) {
+            }
+        }
+        play(shootPcm)
+    }
+
     fun playBoomSmall() = play(boomSmallPcm)
     fun playBoomBig() = play(boomBigPcm)
     fun playLaser() = play(laserPcm)
@@ -82,6 +129,10 @@ class SoundEngine {
     }
 
     fun release() {
+        try {
+            soundPool.release()
+        } catch (_: Throwable) {
+        }
         try {
             executor.shutdownNow()
         } catch (_: Throwable) {
