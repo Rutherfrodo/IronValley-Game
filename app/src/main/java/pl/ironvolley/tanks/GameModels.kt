@@ -54,18 +54,18 @@ enum class BiomeTheme(
     val hasEmbers: Boolean = false,
     val hasSnow: Boolean = false
 ) {
-    NIGHT_VALLEY(
+ NIGHT_VALLEY(
         label = "Nocna Dolina",
         skyTop = Color.rgb(6, 5, 18),
         skyMid = Color.rgb(29, 10, 56),
         skyBottom = Color.rgb(92, 24, 128),
         hillFar = Color.rgb(34, 17, 64),
         hillNear = Color.rgb(20, 22, 46),
-        grassTop = Color.rgb(88, 228, 112),
-        grassEdge = Color.rgb(34, 152, 68),
-        dirtMain = Color.rgb(22, 102, 54),
-        dirtBand = Color.rgb(18, 72, 44),
-        bedrock = Color.rgb(42, 26, 68),
+        grassTop = Color.rgb(92, 224, 96),
+        grassEdge = Color.rgb(42, 162, 58),
+        dirtMain = Color.rgb(112, 72, 42),
+        dirtBand = Color.rgb(86, 54, 32),
+        bedrock = Color.rgb(52, 34, 24),
         accentGlow = Color.rgb(190, 90, 255),
         hasStars = true
     ),
