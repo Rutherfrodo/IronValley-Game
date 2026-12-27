@@ -27,6 +27,7 @@ class GameEngine(val sound: SoundEngine) {
     val lightnings: ArrayList<LightningArc> = ArrayList()
     val blackHoles: ArrayList<BlackHoleEffect> = ArrayList()
     val firePools: ArrayList<FirePool> = ArrayList()
+    val muzzleBlasts: ArrayList<MuzzleBlast> = ArrayList()
     val floatingTexts: ArrayList<FloatingText> = ArrayList()
 
     var currentTankIndex: Int = 0
@@ -110,6 +111,7 @@ class GameEngine(val sound: SoundEngine) {
         targetCamX = camX; targetCamY = camY
         screen = AppScreen.MENU
         spawnTankPreviewPair()
+        muzzleBlasts.clear()
     }
 
     private fun spawnTankPreviewPair() {
@@ -151,6 +153,7 @@ class GameEngine(val sound: SoundEngine) {
             setupTankStart(t, usedPositions.last())
             tanks.add(t)
             idx++
+            muzzleBlasts.clear()
         }
         var botNum = 1
         while (idx < total && idx < 6) {
@@ -179,7 +182,7 @@ class GameEngine(val sound: SoundEngine) {
         spawnSupplyCrates(1)
     }
 
-    private fun setupTankStart(t: Tank, rawX: Float) {
+    private  setupTankStart(t: Tank, rawX: Float) {
         t.x = rawX.coerceIn(75f, (terrain.width - 75).toFloat())
         // Slightly flatten ground right underneath spawn for neat placement
         val sy = terrain.findSurfaceY(t.x).toFloat()
@@ -201,14 +204,14 @@ class GameEngine(val sound: SoundEngine) {
         t.selectedWeapon = WeaponId.STANDARD
     }
 
-    fun activeTank(): Tank? = tanks.getOrNull(currentTankIndex)?.takeIf { it.alive }
+     activeTank(): Tank? = tanks.getOrNull(currentTankIndex)?.takeIf { it.alive }
 
-    private fun rollWind() {
+    private  rollWind() {
         val m = config.windMode.maxWind
         wind = if (m <= 0f) 0f else (Random.nextFloat() * 2f - 1f) * m
     }
 
-    private fun beginTurn(index: Int) {
+    private  beginTurn(index: Int) {
         currentTankIndex = index
         val t = activeTank() ?: return
         t.maxMoveFuel = if (t.frozenTurns > 0) {
@@ -234,7 +237,7 @@ class GameEngine(val sound: SoundEngine) {
         }
     }
 
-    private fun showBanner(text: String) {
+     fun showBanner(text: String) {
         bannerText = text
         bannerTimer = 1.9f
     }
@@ -275,17 +278,36 @@ class GameEngine(val sound: SoundEngine) {
         return true
     }
 
-    fun fireActiveWeapon() {
+   fun fireActiveWeapon() {
         if (phase != TurnPhase.AIMING && phase != TurnPhase.BOT_THINKING) return
         val t = activeTank() ?: return
         if (!t.hasAmmo(t.selectedWeapon)) t.selectedWeapon = WeaponId.STANDARD
         val wid = t.selectedWeapon
         val def = Weapons.get(wid)
 
+        val blastScale = when {
+            wid == WeaponId.MINI_NUKE || wid == WeaponId.THERMOBARIC -> 1.65f
+            def.category == WeaponCategory.HEAVY -> 1.45f
+            def.category == WeaponCategory.CLUSTER -> 1.25f
+            def.category == WeaponCategory.ENERGY -> 1.2f
+            else -> 1.0f
+        }
+        val (blastCore, blastOuter) = when (wid) {
+            WeaponId.PLASMA_ORB, WeaponId.TESLA_LIGHTNING, WeaponId.CRYO_FREEZE, WeaponId.TELEPORTER ->
+                Pair(Color.rgb(235, 255, 255), Color.rgb(72, 218, 255))
+            WeaponId.BLACK_HOLE, WeaponId.ORBITAL_LASER, WeaponId.CHAOS_GRENADE, WeaponId.CHAOS_FIREWORK ->
+                Pair(Color.rgb(255, 240, 255), Color.rgb(218, 72, 255))
+            WeaponId.ACID_GLOB ->
+                Pair(Color.rgb(245, 255, 195), Color.rgb(122, 245, 48))
+            else ->
+                Pair(Color.rgb(255, 252, 210), Color.rgb(255, 118, 28))
+        }
+
         t.consumeAmmo(wid)
         t.shotsFired++
-        t.recoil = 10f
-        t.muzzleFlash = 0.22f
+        t.recoil = 11f * blastScale.coerceAtMost(1.38f)
+        t.muzzleFlash = 0.24f
+        shakeMag = maxOf(shakeMag, 4.8f * blastScale)
         weaponDrawerOpen = false
         overviewZoom = false
         userPanning = false
@@ -305,18 +327,68 @@ class GameEngine(val sound: SoundEngine) {
             spawnProjectile(t.id, wid, muzzleX, muzzleY, cos(rad) * baseSpeed, -sin(rad) * baseSpeed)
         }
 
-        // Muzzle smoke + sparks
-        for (i in 0 until 12) {
-            val spread = (Random.nextFloat() - 0.5f) * 0.7f
-            val sp = 40f + Random.nextFloat() * 110f
+        // Kierunkowy rozbłysk lufy + mała fala ciśnienia
+        muzzleBlasts.add(
+            MuzzleBlast(
+                x = muzzleX, y = muzzleY, angleRad = rad,
+                life = 0.24f, maxLife = 0.24f, scale = blastScale,
+                colorCore = blastCore, colorOuter = blastOuter
+            )
+        )
+        shockwaves.add(
+            Shockwave(
+                x = muzzleX + cos(rad) * 10f,
+                y = muzzleY - sin(rad) * 10f,
+                radius = 4f,
+                maxRadius = 26f * blastScale,
+                life = 0.20f, maxLife = 0.20f,
+                color = blastOuter,
+                strokeWidth = 3.5f
+            )
+        )
+
+        // Szybkie iskry wylotowe (ze smugą)
+        val sparkCount = (10 * blastScale).toInt().coerceIn(9, 18)
+        for (i in 0 until sparkCount) {
+            val spread = (Random.nextFloat() - 0.5f) * 0.62f
+            val sp = (145f + Random.nextFloat() * 195f) * (0.85f + blastScale * 0.22f)
+            val life = 0.22f + Random.nextFloat() * 0.22f
             particles.add(
                 Particle(
-                    muzzleX, muzzleY,
-                    cos(rad + spread) * sp, -sin(rad + spread) * sp,
-                    0.3f + Random.nextFloat() * 0.25f, 0.55f,
-                    3f + Random.nextFloat() * 4f,
-                    if (i % 3 == 0) Color.rgb(255, 220, 120) else Color.argb(170, 210, 210, 210),
-                    0.15f, isGlow = i % 3 == 0
+                    x = muzzleX, y = muzzleY,
+                    vx = cos(rad + spread) * sp,
+                    vy = -sin(rad + spread) * sp,
+                    life = life, maxLife = life,
+                    size = 2.6f + Random.nextFloat() * 2.4f,
+                    color = if (i % 3 == 0) blastCore else blastOuter,
+                    gravityScale = 0.38f,
+                    fadeOut = true,
+                    isGlow = true,
+                    isSmoke = false
+                )
+            )
+        }
+
+        // Kłęby dymu prochowego unoszące się ku górze
+        val smokeCount = (7 * blastScale).toInt().coerceIn(6, 12)
+        for (i in 0 until smokeCount) {
+            val spread = (Random.nextFloat() - 0.5f) * 0.95f
+            val sp = 28f + Random.nextFloat() * 78f
+            val life = 0.55f + Random.nextFloat() * 0.45f
+            val shade = 185 + Random.nextInt(50)
+            particles.add(
+                Particle(
+                    x = muzzleX + cos(rad) * Random.nextFloat() * 6f,
+                    y = muzzleY - sin(rad) * Random.nextFloat() * 6f,
+                    vx = cos(rad + spread) * sp,
+                    vy = -sin(rad + spread) * sp - 12f,
+                    life = life, maxLife = life,
+                    size = 5.5f + Random.nextFloat() * 5.0f * blastScale,
+                    color = Color.argb(145, shade, shade - 4, shade - 10),
+                    gravityScale = -0.09f,
+                    fadeOut = true,
+                    isGlow = false,
+                    isSmoke = true
                 )
             )
         }
@@ -1263,6 +1335,12 @@ class GameEngine(val sound: SoundEngine) {
             f.life -= dt
             f.y -= 36f * dt
             if (f.life <= 0f) fIt.remove()
+        }
+        val mIt = muzzleBlasts.iterator()
+        while (mIt.hasNext()) {
+            val m = mIt.next()
+            m.life -= dt
+            if (m.life <= 0f) mIt.remove()
         }
     }
 
