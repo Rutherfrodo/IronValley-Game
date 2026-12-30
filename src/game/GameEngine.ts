@@ -1,0 +1,1831 @@
+import { BotPlan, planBotTurn } from './BotAI';
+import { argb, clamp, RGBA, rgb } from './color';
+import {
+  AppScreen,
+  ArsenalMode,
+  BeamEffect,
+  BIOME_THEMES,
+  BiomeTheme,
+  BlackHoleEffect,
+  Crate,
+  CRATE_STYLES,
+  CrateType,
+  createDefaultConfig,
+  FirePool,
+  FloatingText,
+  GameConfig,
+  getMapSizeSpec,
+  getWindModeSpec,
+  LightningArc,
+  MuzzleBlast,
+  Particle,
+  Point2D,
+  Projectile,
+  Shockwave,
+  Tank,
+  TANK_PALETTES,
+  TurnPhase,
+  WeaponCategory,
+  WeaponId,
+} from './GameModels';
+import { SoundEngine } from './SoundEngine';
+import { Terrain } from './Terrain';
+import { ELITE_WEAPON_POOL, getWeapon, NON_STARTER_WEAPONS, WeaponDef } from './Weapons';
+
+export interface StarSpec {
+  x: number;
+  y: number;
+  size: number;
+  phase: number;
+}
+
+export interface CloudSpec {
+  x: number;
+  y: number;
+  w: number;
+  speed: number;
+}
+
+export class GameEngine {
+  readonly sound: SoundEngine;
+
+  config: GameConfig = createDefaultConfig();
+  screen: AppScreen = AppScreen.MENU;
+  phase: TurnPhase = TurnPhase.AIMING;
+
+  terrain!: Terrain;
+  activeBiome: BiomeTheme = BIOME_THEMES[0];
+  tanks: Tank[] = [];
+  crates: Crate[] = [];
+  projectiles: Projectile[] = [];
+  particles: Particle[] = [];
+  shockwaves: Shockwave[] = [];
+  beams: BeamEffect[] = [];
+  lightnings: LightningArc[] = [];
+  blackHoles: BlackHoleEffect[] = [];
+  firePools: FirePool[] = [];
+  muzzleBlasts: MuzzleBlast[] = [];
+  floatingTexts: FloatingText[] = [];
+
+  currentTankIndex = 0;
+  roundNumber = 1;
+  turnsInRound = 0;
+  wind = 0;
+  gravity = 360;
+  botSpeedMultiplier = 1;
+  nextCrateId = 1;
+
+  // Timers
+  private transitionTimer = 0;
+  private resolveTimer = 0;
+  private botThinkTimer = 0;
+  private botPlan: BotPlan | null = null;
+  private botMovedSoFar = 0;
+  private victorySoundPlayed = false;
+  globalTime = 0;
+  weaponDrawerOpen = false;
+
+  // Camera state (world space center)
+  camX = 700;
+  camY = 400;
+  targetCamX = 700;
+  targetCamY = 400;
+  overviewZoom = false;
+  userPanning = false;
+  shakeMag = 0;
+  bannerText = '';
+  bannerTimer = 0;
+
+  // Ambient sky objects
+  stars: StarSpec[] = [];
+  clouds: CloudSpec[] = [];
+
+  winner: Tank | null = null;
+
+  constructor(sound: SoundEngine) {
+    this.sound = sound;
+    this.initAmbient();
+    this.startDemoBackground();
+  }
+
+  private initAmbient(): void {
+    this.stars = [];
+    for (let i = 0; i < 110; i++) {
+      this.stars.push({
+        x: Math.random(),
+        y: Math.random() * 0.62,
+        size: 0.9 + Math.random() * 2.2,
+        phase: Math.random() * 6.28,
+      });
+    }
+    this.clouds = [];
+    for (let i = 0; i < 9; i++) {
+      this.clouds.push({
+        x: Math.random() * 1.4 - 0.2,
+        y: 0.08 + Math.random() * 0.30,
+        w: 0.12 + Math.random() * 0.14,
+        speed: 0.004 + Math.random() * 0.008,
+      });
+    }
+  }
+
+  startDemoBackground(): void {
+    if (this.terrain) this.terrain.recycle();
+    this.activeBiome = BIOME_THEMES[0];
+    this.terrain = new Terrain(1400, 720, this.activeBiome);
+    this.tanks = [];
+    this.crates = [];
+    this.projectiles = [];
+    this.particles = [];
+    this.shockwaves = [];
+    this.beams = [];
+    this.lightnings = [];
+    this.blackHoles = [];
+    this.firePools = [];
+    this.floatingTexts = [];
+    this.muzzleBlasts = [];
+    this.winner = null;
+    this.victorySoundPlayed = false;
+    this.wind = 0;
+    this.camX = 700;
+    this.camY = 380;
+    this.targetCamX = this.camX;
+    this.targetCamY = this.camY;
+    this.screen = AppScreen.MENU;
+    this.phase = TurnPhase.AIMING;
+    this.spawnTankPreviewPair();
+    this.sound.setMusicMode('menu');
+  }
+
+  private spawnTankPreviewPair(): void {
+    const t1 = new Tank(0, 'Gracz 1', false, TANK_PALETTES[0][0], TANK_PALETTES[0][1], TANK_PALETTES[0][2]);
+    t1.x = 290;
+    t1.y = this.terrain.findSurfaceY(t1.x);
+    t1.tiltAngle = this.terrain.getSlopeAngle(t1.x, t1.y);
+    t1.angleDeg = 46;
+    const t2 = new Tank(1, 'Bot 1', true, TANK_PALETTES[1][0], TANK_PALETTES[1][1], TANK_PALETTES[1][2]);
+    t2.x = 1100;
+    t2.y = this.terrain.findSurfaceY(t2.x);
+    t2.tiltAngle = this.terrain.getSlopeAngle(t2.x, t2.y);
+    t2.angleDeg = 136;
+    this.tanks.push(t1, t2);
+  }
+
+  startNewMatch(): void {
+    if (this.terrain) this.terrain.recycle();
+    const biomeIdx =
+      this.config.biomeIndex === 4
+        ? Math.floor(Math.random() * BIOME_THEMES.length)
+        : clamp(this.config.biomeIndex, 0, BIOME_THEMES.length - 1);
+    this.activeBiome = BIOME_THEMES[biomeIdx];
+    const ms = getMapSizeSpec(this.config.mapSize);
+    this.terrain = new Terrain(ms.worldW, ms.worldH, this.activeBiome);
+
+    this.tanks = [];
+    this.crates = [];
+    this.projectiles = [];
+    this.particles = [];
+    this.shockwaves = [];
+    this.beams = [];
+    this.lightnings = [];
+    this.blackHoles = [];
+    this.firePools = [];
+    this.floatingTexts = [];
+    this.muzzleBlasts = [];
+    this.victorySoundPlayed = false;
+
+    const humans = clamp(this.config.humanPlayers, 0, 4);
+    const bots = clamp(this.config.botPlayers, 0, 5);
+    let total = humans + bots;
+    if (total < 2) total = 2;
+    if (total > 6) total = 6;
+
+    const margin = 120;
+    const usable = this.terrain.width - margin * 2;
+    const spacing = usable / Math.max(1, total - 1);
+
+    let idx = 0;
+    for (let h = 0; h < humans; h++) {
+      if (idx >= 6) break;
+      const pal = TANK_PALETTES[idx % TANK_PALETTES.length];
+      const t = new Tank(idx, `Gracz ${h + 1}`, false, pal[0], pal[1], pal[2]);
+      const rawX = margin + idx * spacing + (Math.random() - 0.5) * Math.min(90, spacing * 0.25);
+      this.setupTankStart(t, rawX);
+      this.tanks.push(t);
+      idx++;
+    }
+    let botNum = 1;
+    while (idx < total && idx < 6) {
+      const pal = TANK_PALETTES[idx % TANK_PALETTES.length];
+      const t = new Tank(idx, `Bot ${botNum}`, true, pal[0], pal[1], pal[2]);
+      const rawX = margin + idx * spacing + (Math.random() - 0.5) * Math.min(90, spacing * 0.25);
+      this.setupTankStart(t, rawX);
+      this.tanks.push(t);
+      botNum++;
+      idx++;
+    }
+
+    this.roundNumber = 1;
+    this.turnsInRound = 0;
+    this.currentTankIndex = 0;
+    this.winner = null;
+    this.weaponDrawerOpen = false;
+    this.overviewZoom = false;
+    this.userPanning = false;
+    this.rollWind();
+    this.screen = AppScreen.PLAYING;
+    this.sound.setMusicMode('battle');
+    this.beginTurn(this.currentTankIndex);
+
+    // Drop one opening crate in the air so players immediately notice parachute supply drops!
+    this.spawnSupplyCrates(1);
+  }
+
+  private setupTankStart(t: Tank, rawX: number): void {
+    t.x = clamp(rawX, 75, this.terrain.width - 75);
+    const sy = this.terrain.findSurfaceY(t.x);
+    t.y = sy;
+    t.tiltAngle = this.terrain.getSlopeAngle(t.x, t.y);
+    t.angleDeg = t.x < this.terrain.width * 0.5 ? 48 : 132;
+    t.power = 54;
+    t.maxMoveFuel = 96;
+    t.moveFuel = t.maxMoveFuel;
+    t.ammo.clear();
+    t.ammo.set(WeaponId.STANDARD, -1);
+    t.ammo.set(WeaponId.LIGHT_MORTAR, -1);
+    if (this.config.arsenalMode === ArsenalMode.SANDBOX) {
+      for (const def of NON_STARTER_WEAPONS) {
+        t.ammo.set(def.id, 3);
+      }
+    }
+    t.selectedWeapon = WeaponId.STANDARD;
+  }
+
+  activeTank(): Tank | null {
+    const t = this.tanks[this.currentTankIndex];
+    return t && t.alive ? t : null;
+  }
+
+  private rollWind(): void {
+    const m = getWindModeSpec(this.config.windMode).maxWind;
+    this.wind = m <= 0 ? 0 : Math.round((Math.random() * 2 - 1) * m);
+  }
+
+  private beginTurn(index: number): void {
+    if (this.screen !== AppScreen.PLAYING) return;
+    if (index < 0 || index >= this.tanks.length) {
+      this.checkWinOrNextTurn();
+      return;
+    }
+    this.currentTankIndex = index;
+    const t = this.activeTank();
+    if (!t) {
+      this.checkWinOrNextTurn();
+      return;
+    }
+    if (t.frozenTurns > 0) {
+      t.frozenTurns--;
+      t.maxMoveFuel = 48;
+    } else {
+      t.maxMoveFuel = 96;
+    }
+    t.moveFuel = t.maxMoveFuel;
+    if (!t.hasAmmo(t.selectedWeapon)) {
+      t.selectedWeapon = WeaponId.STANDARD;
+    }
+    this.userPanning = false;
+    this.weaponDrawerOpen = false;
+    this.targetCamX = t.x;
+    this.targetCamY = t.y - 60;
+    this.showBanner(`Runda ${this.roundNumber}  •  ${t.name}`);
+    if (t.isBot) {
+      this.phase = TurnPhase.BOT_THINKING;
+      this.botPlan = planBotTurn(
+        t,
+        this.tanks,
+        this.crates,
+        this.terrain,
+        this.wind,
+        this.gravity,
+        this.config.difficulty
+      );
+      this.botThinkTimer = 0;
+      this.botMovedSoFar = 0;
+    } else {
+      this.phase = TurnPhase.AIMING;
+    }
+  }
+
+  showBanner(text: string): void {
+    this.bannerText = text;
+    this.bannerTimer = 1.9;
+  }
+
+  moveActiveTank(dir: number, dt: number): void {
+    if (this.screen !== AppScreen.PLAYING || this.phase !== TurnPhase.AIMING) return;
+    const t = this.activeTank();
+    if (!t) return;
+    this.moveTankStep(t, dir, dt);
+  }
+
+  private moveTankStep(t: Tank, dir: number, dt: number): boolean {
+    if (t.moveFuel <= 0) return false;
+    const speed = 82;
+    const step = dir * speed * dt;
+    const nextX = clamp(t.x + step, 26, this.terrain.width - 26);
+    const dx = Math.abs(nextX - t.x);
+    if (dx < 0.05) return false;
+    const curY = t.y;
+    const nextSurface = this.terrain.findSurfaceY(nextX, Math.max(0, curY - 26));
+    if (curY - nextSurface > 17) return false;
+    t.x = nextX;
+    t.y = nextSurface;
+    t.tiltAngle = this.terrain.getSlopeAngle(t.x, t.y);
+    t.moveFuel = Math.max(0, t.moveFuel - dx);
+    t.wheelPhase += step * 0.25;
+    if (dir > 0 && t.angleDeg > 90) t.angleDeg = 180 - t.angleDeg;
+    else if (dir < 0 && t.angleDeg < 90) t.angleDeg = 180 - t.angleDeg;
+    if (Math.random() < 0.35) {
+      this.particles.push({
+        x: t.x - dir * 16,
+        y: t.y - 2,
+        vx: -dir * (10 + Math.random() * 20),
+        vy: -(15 + Math.random() * 25),
+        life: 0.35,
+        maxLife: 0.35,
+        size: 4,
+        color: argb(150, 175, 165, 155),
+        gravityScale: 0.1,
+        fadeOut: true,
+        isGlow: false,
+        isSmoke: false,
+      });
+    }
+    this.checkCratePickup(t);
+    return true;
+  }
+
+  fireActiveWeapon(): void {
+    if (this.screen !== AppScreen.PLAYING) return;
+    if (this.phase !== TurnPhase.AIMING && this.phase !== TurnPhase.BOT_THINKING) return;
+    const t = this.activeTank();
+    if (!t) return;
+    if (!t.hasAmmo(t.selectedWeapon)) t.selectedWeapon = WeaponId.STANDARD;
+    const wid = t.selectedWeapon;
+    const def = getWeapon(wid);
+
+    let blastScale = 1.0;
+    if (wid === WeaponId.MINI_NUKE || wid === WeaponId.THERMOBARIC) blastScale = 1.65;
+    else if (def.category === WeaponCategory.HEAVY) blastScale = 1.45;
+    else if (def.category === WeaponCategory.CLUSTER) blastScale = 1.25;
+    else if (def.category === WeaponCategory.ENERGY) blastScale = 1.2;
+
+    let blastCore: RGBA = rgb(255, 252, 210);
+    let blastOuter: RGBA = rgb(255, 118, 28);
+    if (
+      wid === WeaponId.PLASMA_ORB ||
+      wid === WeaponId.TESLA_LIGHTNING ||
+      wid === WeaponId.CRYO_FREEZE ||
+      wid === WeaponId.TELEPORTER
+    ) {
+      blastCore = rgb(235, 255, 255);
+      blastOuter = rgb(72, 218, 255);
+    } else if (
+      wid === WeaponId.BLACK_HOLE ||
+      wid === WeaponId.ORBITAL_LASER ||
+      wid === WeaponId.CHAOS_GRENADE ||
+      wid === WeaponId.CHAOS_FIREWORK
+    ) {
+      blastCore = rgb(255, 240, 255);
+      blastOuter = rgb(218, 72, 255);
+    } else if (wid === WeaponId.ACID_GLOB) {
+      blastCore = rgb(245, 255, 195);
+      blastOuter = rgb(122, 245, 48);
+    }
+
+    t.consumeAmmo(wid);
+    t.shotsFired++;
+    t.recoil = 11 * Math.min(blastScale, 1.38);
+    t.muzzleFlash = 0.24;
+    this.shakeMag = Math.max(this.shakeMag, 4.8 * blastScale);
+    this.weaponDrawerOpen = false;
+    this.overviewZoom = false;
+    this.userPanning = false;
+    this.sound.playShoot();
+
+    const rad = (t.angleDeg * Math.PI) / 180;
+    const muzzleX = t.x + Math.cos(rad) * 28;
+    const muzzleY = t.y - 16 - Math.sin(rad) * 28;
+    const baseSpeed = 840 * def.speedScale * (t.power / 100);
+
+    if (wid === WeaponId.TRIPLE_BURST) {
+      for (const dAng of [-4.5, 0, 4.5]) {
+        const r = ((t.angleDeg + dAng) * Math.PI) / 180;
+        this.spawnProjectile(t.id, wid, muzzleX, muzzleY, Math.cos(r) * baseSpeed, -Math.sin(r) * baseSpeed);
+      }
+    } else {
+      this.spawnProjectile(t.id, wid, muzzleX, muzzleY, Math.cos(rad) * baseSpeed, -Math.sin(rad) * baseSpeed);
+    }
+
+    this.muzzleBlasts.push({
+      x: muzzleX,
+      y: muzzleY,
+      angleRad: rad,
+      life: 0.24,
+      maxLife: 0.24,
+      scale: blastScale,
+      colorCore: blastCore,
+      colorOuter: blastOuter,
+    });
+    this.shockwaves.push({
+      x: muzzleX + Math.cos(rad) * 10,
+      y: muzzleY - Math.sin(rad) * 10,
+      radius: 4,
+      maxRadius: 26 * blastScale,
+      life: 0.20,
+      maxLife: 0.20,
+      color: blastOuter,
+      strokeWidth: 3.5,
+    });
+
+    const sparkCount = clamp(Math.trunc(10 * blastScale), 9, 18);
+    for (let i = 0; i < sparkCount; i++) {
+      const spread = (Math.random() - 0.5) * 0.62;
+      const sp = (145 + Math.random() * 195) * (0.85 + blastScale * 0.22);
+      const life = 0.22 + Math.random() * 0.22;
+      this.particles.push({
+        x: muzzleX,
+        y: muzzleY,
+        vx: Math.cos(rad + spread) * sp,
+        vy: -Math.sin(rad + spread) * sp,
+        life,
+        maxLife: life,
+        size: 2.6 + Math.random() * 2.4,
+        color: i % 3 === 0 ? blastCore : blastOuter,
+        gravityScale: 0.38,
+        fadeOut: true,
+        isGlow: true,
+        isSmoke: false,
+      });
+    }
+
+    const smokeCount = clamp(Math.trunc(7 * blastScale), 6, 12);
+    for (let i = 0; i < smokeCount; i++) {
+      const spread = (Math.random() - 0.5) * 0.95;
+      const sp = 28 + Math.random() * 78;
+      const life = 0.55 + Math.random() * 0.45;
+      const shade = 185 + Math.floor(Math.random() * 50);
+      this.particles.push({
+        x: muzzleX + Math.cos(rad) * Math.random() * 6,
+        y: muzzleY - Math.sin(rad) * Math.random() * 6,
+        vx: Math.cos(rad + spread) * sp,
+        vy: -Math.sin(rad + spread) * sp - 12,
+        life,
+        maxLife: life,
+        size: 5.5 + Math.random() * 5.0 * blastScale,
+        color: argb(145, shade, shade - 4, shade - 10),
+        gravityScale: -0.09,
+        fadeOut: true,
+        isGlow: false,
+        isSmoke: true,
+      });
+    }
+
+    this.phase = TurnPhase.RESOLVING;
+    this.resolveTimer = 0;
+  }
+
+  private spawnProjectile(
+    ownerId: number,
+    wid: WeaponId,
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    isSub = false,
+    generation = 0,
+    customRadius?: number
+  ): Projectile {
+    let bounces = 0;
+    if (wid === WeaponId.BOUNCY_BALL) bounces = 4;
+    else if (wid === WeaponId.FROG_HOPPER) bounces = 3;
+
+    let r = isSub ? 4 : 5.5;
+    if (customRadius !== undefined) {
+      r = customRadius;
+    } else if (
+      wid === WeaponId.MINI_NUKE ||
+      wid === WeaponId.HEAVY_SHELL ||
+      wid === WeaponId.BLACK_HOLE ||
+      wid === WeaponId.DIRT_BUILDER
+    ) {
+      r = 7;
+    } else if (wid === WeaponId.SHRAPNEL_RAIN) {
+      r = 3.5;
+    }
+
+    const p: Projectile = {
+      ownerId,
+      weapon: wid,
+      x,
+      y,
+      vx,
+      vy,
+      isSub,
+      age: 0,
+      maxAge: 12,
+      bouncesLeft: bounces,
+      subTimer: 0,
+      splitDone: false,
+      drilling: false,
+      drillDistance: 0,
+      rolling: false,
+      alive: true,
+      generation,
+      radius: r,
+      trail: [],
+    };
+    this.projectiles.push(p);
+    return p;
+  }
+
+  update(rawDt: number): void {
+    const dt = clamp(rawDt, 0.001, 0.05);
+    this.globalTime += dt;
+
+    // Clouds drift softly with wind direction when playing
+    const windCloudBoost = this.screen === AppScreen.PLAYING ? this.wind * 0.00055 : 0;
+    for (const c of this.clouds) {
+      c.x += (c.speed + windCloudBoost) * dt;
+      if (c.x > 1.28) c.x = -0.28;
+      if (c.x < -0.32) c.x = 1.24;
+    }
+
+    if (this.screen === AppScreen.MENU) {
+      this.camX = 700 + Math.sin(this.globalTime * 0.2) * 90;
+      this.camY = 390;
+      return;
+    }
+
+    if (this.bannerTimer > 0) this.bannerTimer = Math.max(0, this.bannerTimer - dt);
+    this.shakeMag = Math.max(0, this.shakeMag - dt * 28);
+
+    // Fix end-game crash: never re-run combat resolution or victory triggers on VICTORY screen!
+    if (this.screen === AppScreen.VICTORY) {
+      this.updateEffects(dt);
+      return;
+    }
+
+    const active = this.activeTank();
+    const simDt =
+      this.phase === TurnPhase.RESOLVING && active && active.isBot
+        ? dt * this.botSpeedMultiplier
+        : dt;
+
+    for (const t of this.tanks) {
+      if (!t.alive) continue;
+      t.recoil = Math.max(0, t.recoil - dt * 36);
+      t.muzzleFlash = Math.max(0, t.muzzleFlash - dt);
+      this.updateTankGravity(t, dt);
+    }
+
+    this.updateCrates(simDt);
+    this.updateProjectiles(simDt);
+    this.updateBlackHoles(simDt);
+    this.updateFirePools(simDt);
+    this.updateEffects(dt);
+
+    if (this.phase === TurnPhase.BOT_THINKING) {
+      this.updateBotThinking(dt * this.botSpeedMultiplier);
+    } else if (this.phase === TurnPhase.RESOLVING) {
+      this.resolveTimer += simDt;
+      // Falling supply crates do NOT block the next turn!
+      const anyBusy =
+        this.projectiles.length > 0 ||
+        this.blackHoles.length > 0 ||
+        this.firePools.length > 0 ||
+        this.tanks.some((t) => t.alive && t.falling);
+      if (!anyBusy || this.resolveTimer > 13.5) {
+        if (this.resolveTimer > 13.5) {
+          this.projectiles = [];
+          this.blackHoles = [];
+          this.firePools = [];
+        }
+        this.checkWinOrNextTurn();
+        if ((this.screen as AppScreen) === AppScreen.VICTORY) return;
+      }
+    } else if (this.phase === TurnPhase.TURN_TRANSITION) {
+      this.transitionTimer -= dt;
+      if (this.transitionTimer <= 0) {
+        this.advanceToNextTank();
+        if ((this.screen as AppScreen) === AppScreen.VICTORY) return;
+      }
+    }
+
+    // Smooth camera tracking
+    if (!this.userPanning) {
+      if (this.phase === TurnPhase.RESOLVING && this.projectiles.length > 0) {
+        const lead = this.projectiles[0];
+        this.targetCamX = lead.x;
+        this.targetCamY = clamp(lead.y, 100, this.terrain.height - 120);
+      } else if (this.phase === TurnPhase.RESOLVING && this.blackHoles.length > 0) {
+        this.targetCamX = this.blackHoles[0].x;
+        this.targetCamY = this.blackHoles[0].y;
+      } else if (!this.overviewZoom) {
+        const cur = this.activeTank();
+        if (cur) {
+          this.targetCamX = cur.x;
+          this.targetCamY = cur.y - 55;
+        }
+      }
+    }
+    const lerp = Math.min(1, dt * 5.2);
+    this.camX += (this.targetCamX - this.camX) * lerp;
+    this.camY += (this.targetCamY - this.camY) * lerp;
+  }
+
+  private updateTankGravity(t: Tank, dt: number): void {
+    const belowSolid =
+      this.terrain.isSolidF(t.x, t.y + 1) ||
+      this.terrain.isSolidF(t.x - 10, t.y + 1) ||
+      this.terrain.isSolidF(t.x + 10, t.y + 1);
+    if (!belowSolid && t.y < this.terrain.height + 30) {
+      if (!t.falling) {
+        t.falling = true;
+        t.fallStartY = t.y;
+      }
+      t.vy += this.gravity * 0.9 * dt;
+      t.y += t.vy * dt;
+      if (t.y >= this.terrain.height - 4) {
+        t.y = this.terrain.height - 4;
+        t.falling = false;
+        t.vy = 0;
+        this.damageTank(t, 12, -1, 'UPADEK');
+      }
+    } else {
+      if (t.falling) {
+        const fellDist = t.y - t.fallStartY;
+        t.falling = false;
+        t.vy = 0;
+        if (fellDist > 85) {
+          const dmg = clamp(Math.trunc((fellDist - 60) * 0.14), 3, 25);
+          this.damageTank(t, dmg, -1, 'UPADEK');
+        }
+      }
+      let lift = 0;
+      while (this.terrain.isSolidF(t.x, t.y - 1) && lift < 18) {
+        t.y -= 1;
+        lift++;
+      }
+      t.tiltAngle = this.terrain.getSlopeAngle(t.x, t.y);
+    }
+    this.checkCratePickup(t);
+  }
+
+  private updateBotThinking(dt: number): void {
+    const t = this.activeTank();
+    const plan = this.botPlan;
+    if (!t || !plan) return;
+    this.botThinkTimer += dt;
+
+    const targetMove = plan.moveDeltaX;
+    if (Math.abs(targetMove - this.botMovedSoFar) > 4 && this.botThinkTimer < 1.1) {
+      const dir = targetMove > this.botMovedSoFar ? 1 : -1;
+      const prevX = t.x;
+      this.moveTankStep(t, dir, dt);
+      this.botMovedSoFar += t.x - prevX;
+    }
+
+    t.selectedWeapon = plan.weapon;
+    t.angleDeg += (plan.angleDeg - t.angleDeg) * Math.min(1, dt * 6);
+    t.power += (plan.power - t.power) * Math.min(1, dt * 6);
+
+    if (this.botThinkTimer >= 1.35) {
+      t.angleDeg = plan.angleDeg;
+      t.power = plan.power;
+      this.fireActiveWeapon();
+    }
+  }
+
+  private updateProjectiles(dt: number): void {
+    const spawned: Projectile[] = [];
+    const nextList: Projectile[] = [];
+
+    for (let idx = 0; idx < this.projectiles.length; idx++) {
+      const p = this.projectiles[idx];
+      if (!p.alive) continue;
+      p.age += dt;
+      const def = getWeapon(p.weapon);
+
+      if (
+        p.age > p.maxAge ||
+        p.x < -500 ||
+        p.x > this.terrain.width + 500 ||
+        p.y > this.terrain.height + 160
+      ) {
+        continue;
+      }
+
+      // Special flight behaviors
+      if (p.weapon === WeaponId.CLUSTER_BOMB && !p.isSub && !p.splitDone && p.vy > 10 && p.age > 0.35) {
+        p.splitDone = true;
+        this.sound.playSplit();
+        for (let i = -2; i <= 2; i++) {
+          spawned.push(this.makeSub(p.ownerId, p.weapon, p.x, p.y, p.vx + i * 52, p.vy - 35, 4));
+        }
+        this.spawnBurst(p.x, p.y, 12, def.colorPrimary, 110);
+        p.alive = false;
+        continue;
+      }
+      if (p.weapon === WeaponId.CARPET_STRIKE && !p.isSub && p.vy > -60 && p.generation < 6) {
+        p.subTimer += dt;
+        if (p.subTimer >= 0.16) {
+          p.subTimer = 0;
+          p.generation++;
+          spawned.push(this.makeSub(p.ownerId, p.weapon, p.x, p.y + 4, p.vx * 0.25, 40, 4));
+          this.sound.playSplit();
+        }
+      }
+      if (p.weapon === WeaponId.SHRAPNEL_RAIN && !p.isSub && !p.splitDone && p.vy > 30 && p.age > 0.3) {
+        p.splitDone = true;
+        this.sound.playSplit();
+        for (let i = 0; i < 9; i++) {
+          const ox = (i - 4) * 32;
+          spawned.push(
+            this.makeSub(p.ownerId, p.weapon, p.x, p.y, p.vx * 0.3 + ox, 180 + Math.random() * 90, 3.2)
+          );
+        }
+        this.spawnBurst(p.x, p.y, 14, def.colorPrimary, 140);
+        p.alive = false;
+        continue;
+      }
+      if (p.weapon === WeaponId.CHAOS_FIREWORK && !p.isSub && !p.splitDone && p.vy > 15 && p.age > 0.35) {
+        p.splitDone = true;
+        this.sound.playBoomSmall();
+        const rainbow = [
+          rgb(255, 80, 180),
+          rgb(80, 255, 220),
+          rgb(255, 230, 80),
+          rgb(160, 110, 255),
+        ];
+        for (let i = 0; i < 8; i++) {
+          const a = ((i * 45 + Math.random() * 18) * Math.PI) / 180;
+          const sp = 140 + Math.random() * 90;
+          spawned.push(
+            this.makeSub(p.ownerId, p.weapon, p.x, p.y, Math.cos(a) * sp, Math.sin(a) * sp - 40, 4)
+          );
+          this.particles.push({
+            x: p.x,
+            y: p.y,
+            vx: Math.cos(a) * sp * 0.6,
+            vy: Math.sin(a) * sp * 0.6,
+            life: 0.55,
+            maxLife: 0.55,
+            size: 6,
+            color: rainbow[i % rainbow.length],
+            gravityScale: 0.2,
+            fadeOut: true,
+            isGlow: true,
+            isSmoke: false,
+          });
+        }
+        p.alive = false;
+        continue;
+      }
+      if (p.weapon === WeaponId.ARC_BOOMERANG && p.age > 0.72) {
+        if (!p.splitDone && p.age > 0.75) {
+          p.splitDone = true;
+          p.generation = p.vx >= 0 ? -1 : 1;
+        }
+        p.vx += (p.generation < 0 ? -460 : 460) * dt;
+      }
+      if (p.weapon === WeaponId.HOMING_MISSILE && p.age > 0.42) {
+        let bestTarget: Tank | null = null;
+        let bestD = Number.MAX_VALUE;
+        for (const t of this.tanks) {
+          if (!t.alive || t.id === p.ownerId) continue;
+          const d = Math.hypot(t.x - p.x, t.y - 12 - p.y);
+          if (d < bestD) {
+            bestD = d;
+            bestTarget = t;
+          }
+        }
+        if (bestTarget && bestD < 380) {
+          const speed = Math.max(260, Math.hypot(p.vx, p.vy));
+          const dirX = (bestTarget.x - p.x) / Math.max(1, bestD);
+          const dirY = (bestTarget.y - 12 - p.y) / Math.max(1, bestD);
+          p.vx += (dirX * speed - p.vx) * Math.min(1, dt * 4.5);
+          p.vy += (dirY * speed - p.vy) * Math.min(1, dt * 4.5);
+        }
+      }
+
+      // Rolling iron ball along terrain
+      if (p.rolling) {
+        p.subTimer += dt;
+        const surfY = this.terrain.findSurfaceY(p.x, Math.max(0, p.y - 14));
+        const slope = this.terrain.getSlopeAngle(p.x, surfY);
+        p.vx += Math.sin(slope) * 420 * dt;
+        p.vx *= 1 - 0.5 * dt;
+        p.x += p.vx * dt;
+        p.y = this.terrain.findSurfaceY(p.x, Math.max(0, p.y - 18)) - 5;
+        const hitTank = this.findHitTank(p, 16);
+        if (hitTank || p.subTimer > 4.2 || (Math.abs(p.vx) < 18 && p.subTimer > 0.9)) {
+          this.detonateProjectile(p, spawned, hitTank);
+          p.alive = false;
+          continue;
+        }
+        nextList.push(p);
+        continue;
+      }
+
+      // Driller digging through terrain
+      if (p.drilling) {
+        const spd = Math.max(120, Math.hypot(p.vx, p.vy));
+        const step = spd * 0.42 * dt;
+        p.x += (p.vx / spd) * step;
+        p.y += (p.vy / spd) * step;
+        p.drillDistance += step;
+        this.terrain.carveCircle(p.x, p.y, 11, argb(140, 28, 18, 10));
+        if (Math.random() < 0.7) {
+          this.particles.push({
+            x: p.x,
+            y: p.y,
+            vx: (Math.random() - 0.5) * 90,
+            vy: -60 - Math.random() * 70,
+            life: 0.4,
+            maxLife: 0.4,
+            size: 4,
+            color: this.activeBiome.dirtMain,
+            gravityScale: 1,
+            fadeOut: true,
+            isGlow: false,
+            isSmoke: false,
+          });
+        }
+        const hitTank = this.findHitTank(p, 20);
+        if (p.drillDistance > 92 || hitTank || p.y > this.terrain.height - 16) {
+          this.detonateProjectile(p, spawned, hitTank);
+          p.alive = false;
+          continue;
+        }
+        nextList.push(p);
+        continue;
+      }
+
+      // Integrate velocity (wind matches aim preview & BotAI exactly)
+      const prevX = p.x;
+      const prevY = p.y;
+      p.vx += this.wind * def.windFactor * dt;
+      p.vy += this.gravity * def.gravityFactor * dt;
+
+      const steps = 4;
+      let collided = false;
+      for (let s = 1; s <= steps; s++) {
+        const frac = s / steps;
+        const tx = prevX + p.vx * dt * frac;
+        const ty = prevY + p.vy * dt * frac;
+        p.x = tx;
+        p.y = ty;
+
+        // Shoot-to-collect supply crates!
+        const hitCrate = this.crates.find((c) => c.alive && Math.hypot(c.x - tx, c.y - ty) < 22);
+        if (hitCrate) {
+          const owner = this.tanks.find((t) => t.id === p.ownerId && t.alive);
+          if (owner) this.collectCrate(owner, hitCrate);
+        }
+
+        // Direct tank hit
+        const hitTank = this.findHitTank(p, p.age < 0.22 ? 0 : 18);
+        if (hitTank) {
+          this.detonateProjectile(p, spawned, hitTank);
+          collided = true;
+          break;
+        }
+
+        if (this.terrain.isSolidF(tx, ty)) {
+          if (p.weapon === WeaponId.GROUND_DRILLER && !p.drilling) {
+            p.drilling = true;
+            this.sound.playBounce();
+            break;
+          } else if (p.weapon === WeaponId.IRON_ROLLER && !p.rolling) {
+            p.rolling = true;
+            p.subTimer = 0;
+            p.vx = clamp(p.vx, -180, 180);
+            if (Math.abs(p.vx) < 40) p.vx = p.vx >= 0 ? 60 : -60;
+            break;
+          } else if (
+            (p.weapon === WeaponId.BOUNCY_BALL || p.weapon === WeaponId.FROG_HOPPER) &&
+            p.bouncesLeft > 0
+          ) {
+            p.bouncesLeft--;
+            this.sound.playBounce();
+            const [nx, ny] = this.terrain.getNormal(tx, ty);
+            const dot = p.vx * nx + p.vy * ny;
+            p.vx = (p.vx - 2 * dot * nx) * 0.78;
+            p.vy = (p.vy - 2 * dot * ny) * 0.78;
+            p.x = tx + nx * 5;
+            p.y = ty + ny * 5;
+            if (p.weapon === WeaponId.FROG_HOPPER) {
+              this.explodeAt(tx, ty, p.ownerId, 20, 40, 24, def.colorPrimary, def.colorSecondary, false);
+            } else {
+              this.terrain.carveCircle(tx, ty, 10);
+              this.spawnBurst(tx, ty, 6, def.colorPrimary, 80);
+            }
+            break;
+          } else {
+            this.detonateProjectile(p, spawned, null);
+            collided = true;
+            break;
+          }
+        }
+      }
+
+      if (!collided && p.alive) {
+        p.trail.push({ x: p.x, y: p.y });
+        if (p.trail.length > 26) p.trail.shift();
+        if (Math.random() < 0.65) {
+          this.particles.push({
+            x: p.x,
+            y: p.y,
+            vx: (Math.random() - 0.5) * 18,
+            vy: (Math.random() - 0.5) * 18,
+            life: 0.28,
+            maxLife: 0.28,
+            size: p.weapon === WeaponId.MINI_NUKE ? 4.5 : 3,
+            color: def.colorPrimary,
+            gravityScale: 0.02,
+            fadeOut: true,
+            isGlow: true,
+            isSmoke: false,
+          });
+        }
+        nextList.push(p);
+      } else {
+        p.alive = false;
+      }
+    }
+
+    if (spawned.length > 0) {
+      nextList.push(...spawned);
+    }
+    this.projectiles = nextList;
+  }
+
+  private makeSub(
+    ownerId: number,
+    weapon: WeaponId,
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    radius: number,
+    generation = 0
+  ): Projectile {
+    return {
+      ownerId,
+      weapon,
+      x,
+      y,
+      vx,
+      vy,
+      isSub: true,
+      age: 0,
+      maxAge: 12,
+      bouncesLeft: 0,
+      subTimer: 0,
+      splitDone: false,
+      drilling: false,
+      drillDistance: 0,
+      rolling: false,
+      alive: true,
+      generation,
+      radius,
+      trail: [],
+    };
+  }
+
+  private findHitTank(p: Projectile, radius: number): Tank | null {
+    if (radius <= 0) return null;
+    for (const t of this.tanks) {
+      if (!t.alive) continue;
+      if (t.id === p.ownerId && p.age < 0.25) continue;
+      if (Math.hypot(t.x - p.x, t.y - 12 - p.y) <= radius) return t;
+    }
+    return null;
+  }
+
+  private detonateProjectile(
+    p: Projectile,
+    spawned: Projectile[],
+    directTank: Tank | null
+  ): void {
+    const def = getWeapon(p.weapon);
+    const x = p.x;
+    const y = p.y;
+
+    if (directTank && p.ownerId !== directTank.id) {
+      const shooter = this.tanks.find((t) => t.id === p.ownerId);
+      if (shooter) shooter.directHits++;
+    }
+
+    switch (p.weapon) {
+      case WeaponId.TELEPORTER: {
+        const shooter = this.tanks.find((t) => t.id === p.ownerId && t.alive);
+        if (shooter) {
+          this.spawnBurst(shooter.x, shooter.y - 12, 24, def.colorPrimary, 160);
+          shooter.x = clamp(x, 28, this.terrain.width - 28);
+          shooter.y = this.terrain.findSurfaceY(shooter.x, Math.max(0, y - 36)) - 2;
+          shooter.falling = false;
+          shooter.vy = 0;
+          this.shockwaves.push({
+            x: shooter.x,
+            y: shooter.y - 10,
+            radius: 8,
+            maxRadius: 70,
+            life: 0.48,
+            maxLife: 0.48,
+            color: def.colorPrimary,
+            strokeWidth: 6,
+          });
+          this.spawnBurst(shooter.x, shooter.y - 12, 28, def.colorSecondary, 180);
+          this.floatingTexts.push({
+            x: shooter.x,
+            y: shooter.y - 40,
+            text: 'SKOK!',
+            color: def.colorPrimary,
+            life: 1.2,
+            maxLife: 1.35,
+            scale: 1,
+          });
+          this.sound.playTeleport();
+        }
+        break;
+      }
+      case WeaponId.DIRT_BUILDER: {
+        this.terrain.addDirtCircle(x, y, def.craterRadius);
+        this.shockwaves.push({
+          x,
+          y,
+          radius: 8,
+          maxRadius: def.craterRadius * 1.2,
+          life: 0.42,
+          maxLife: 0.42,
+          color: def.colorPrimary,
+          strokeWidth: 5,
+        });
+        this.spawnBurst(x, y - 10, 18, def.colorPrimary, 120);
+        this.sound.playBounce();
+        break;
+      }
+      case WeaponId.RUSSIAN_DOLL: {
+        this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, false);
+        if (p.generation < 2) {
+          const count = p.generation === 0 ? 3 : 2;
+          this.sound.playSplit();
+          for (let i = 0; i < count; i++) {
+            const vx = (i - (count - 1) * 0.5) * 95 + (Math.random() - 0.5) * 28;
+            const vy = -(185 + Math.random() * 75);
+            spawned.push(this.makeSub(p.ownerId, p.weapon, x, y - 8, vx, vy, 4, p.generation + 1));
+          }
+        }
+        break;
+      }
+      case WeaponId.ORBITAL_LASER: {
+        this.sound.playLaser();
+        this.beams.push({
+          x,
+          topY: 0,
+          bottomY: this.terrain.height,
+          life: 0.9,
+          maxLife: 0.9,
+          width: 52,
+          color: def.colorPrimary,
+        });
+        this.terrain.carveVerticalBeam(x, def.craterRadius);
+        this.shakeMag = Math.max(this.shakeMag, 16);
+        for (const t of this.tanks) {
+          if (!t.alive) continue;
+          if (Math.abs(t.x - x) <= def.blastRadius) {
+            const ratio = 1 - (Math.abs(t.x - x) / def.blastRadius) * 0.55;
+            this.damageTank(t, Math.trunc(def.damage * ratio), p.ownerId);
+          }
+        }
+        this.spawnBurst(x, y, 36, def.colorPrimary, 260);
+        break;
+      }
+      case WeaponId.TESLA_LIGHTNING: {
+        this.sound.playThunder();
+        this.addLightningChain(x, y, p.ownerId, def);
+        this.terrain.carveCircle(x, y, def.craterRadius);
+        this.shakeMag = Math.max(this.shakeMag, 10);
+        break;
+      }
+      case WeaponId.METEOR_SHOWER: {
+        this.explodeAt(x, y, p.ownerId, 20, 44, 26, def.colorPrimary, def.colorSecondary, false);
+        for (let i = 0; i < 4; i++) {
+          const mx = clamp(x - 160 + i * 95 + (Math.random() - 0.5) * 40, 30, this.terrain.width - 30);
+          const my = -40 - i * 110;
+          spawned.push(
+            this.makeSub(p.ownerId, WeaponId.HEAVY_SHELL, mx, my, 85 + (Math.random() - 0.5) * 35, 430, 7.5)
+          );
+        }
+        break;
+      }
+      case WeaponId.BLACK_HOLE: {
+        this.sound.playLaser();
+        this.blackHoles.push({
+          ownerId: p.ownerId,
+          x,
+          y,
+          life: 1.65,
+          maxLife: 1.65,
+          carved: false,
+        });
+        this.shakeMag = Math.max(this.shakeMag, 12);
+        break;
+      }
+      case WeaponId.ACID_GLOB: {
+        this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, false);
+        if (!p.isSub) {
+          this.sound.playSplit();
+          for (let i = -2; i <= 2; i++) {
+            spawned.push(this.makeSub(p.ownerId, p.weapon, x, y - 6, i * 48, -110 - Math.random() * 70, 3.8));
+          }
+        }
+        break;
+      }
+      case WeaponId.NAPALM: {
+        this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, false);
+        for (const dir of [-1, 1]) {
+          for (let k = 0; k <= 2; k++) {
+            this.firePools.push({
+              ownerId: p.ownerId,
+              x,
+              y: y - 4,
+              vx: dir * (28 + k * 24),
+              life: 2.5,
+              maxLife: 2.6,
+              tickTimer: 0,
+            });
+          }
+        }
+        break;
+      }
+      case WeaponId.CRYO_FREEZE: {
+        this.sound.playFreeze();
+        this.terrain.freezeCircle(x, y, def.blastRadius);
+        this.shockwaves.push({
+          x,
+          y,
+          radius: 6,
+          maxRadius: def.blastRadius * 1.15,
+          life: 0.55,
+          maxLife: 0.55,
+          color: def.colorPrimary,
+          strokeWidth: 7,
+        });
+        this.spawnBurst(x, y, 28, def.colorPrimary, 175);
+        for (const t of this.tanks) {
+          if (!t.alive) continue;
+          const d = Math.hypot(t.x - x, t.y - 12 - y);
+          if (d <= def.blastRadius) {
+            this.damageTank(t, Math.trunc(def.damage * (1 - (d / def.blastRadius) * 0.45)), p.ownerId, 'MRÓZ!');
+            t.frozenTurns = 1;
+          }
+        }
+        break;
+      }
+      case WeaponId.VOLCANO_MAKER: {
+        this.explodeAt(x, y, p.ownerId, 26, 48, 34, def.colorPrimary, def.colorSecondary, true);
+        for (let i = 0; i < 7; i++) {
+          const vx = (Math.random() * 2 - 1) * 210;
+          const vy = -(260 + Math.random() * 170);
+          spawned.push(this.makeSub(p.ownerId, WeaponId.STANDARD, x, y - 10, vx, vy, 4.5));
+        }
+        break;
+      }
+      case WeaponId.SEISMIC_QUAKE: {
+        this.sound.playBoomBig();
+        this.terrain.carveCircle(x, y, def.craterRadius);
+        this.shakeMag = Math.max(this.shakeMag, 19);
+        this.shockwaves.push({
+          x,
+          y,
+          radius: 10,
+          maxRadius: def.blastRadius,
+          life: 0.72,
+          maxLife: 0.72,
+          color: def.colorPrimary,
+          strokeWidth: 10,
+        });
+        this.shockwaves.push({
+          x,
+          y,
+          radius: 6,
+          maxRadius: def.blastRadius * 0.65,
+          life: 0.52,
+          maxLife: 0.52,
+          color: def.colorSecondary,
+          strokeWidth: 6,
+        });
+        this.spawnBurst(x, y, 26, this.activeBiome.dirtMain, 220);
+        for (const t of this.tanks) {
+          if (!t.alive) continue;
+          const d = Math.hypot(t.x - x, t.y - y);
+          if (d <= def.blastRadius) {
+            const factor = 1 - (d / def.blastRadius) * 0.6;
+            this.damageTank(t, Math.trunc(def.damage * factor), p.ownerId);
+            t.vy -= 140 * factor;
+            t.falling = true;
+          }
+        }
+        break;
+      }
+      case WeaponId.THERMOBARIC: {
+        this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, true);
+        this.shockwaves.push({
+          x,
+          y,
+          radius: 12,
+          maxRadius: def.blastRadius * 1.25,
+          life: 0.62,
+          maxLife: 0.62,
+          color: rgb(255, 220, 120),
+          strokeWidth: 9,
+        });
+        for (const t of this.tanks) {
+          if (!t.alive) continue;
+          const d = Math.hypot(t.x - x, t.y - 12 - y);
+          if (d <= def.blastRadius * 1.3) {
+            const dir = t.x >= x ? 1 : -1;
+            t.x = clamp(t.x + dir * (40 * (1 - d / (def.blastRadius * 1.35))), 26, this.terrain.width - 26);
+            t.y = this.terrain.findSurfaceY(t.x, Math.max(0, t.y - 25));
+          }
+        }
+        break;
+      }
+      case WeaponId.MINI_NUKE: {
+        this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, true);
+        this.shockwaves.push({
+          x,
+          y,
+          radius: 14,
+          maxRadius: def.blastRadius * 1.45,
+          life: 0.85,
+          maxLife: 0.85,
+          color: rgb(255, 248, 175),
+          strokeWidth: 14,
+        });
+        for (let i = 0; i < 45; i++) {
+          this.particles.push({
+            x: x + (Math.random() - 0.5) * 28,
+            y: y - Math.random() * 45,
+            vx: (Math.random() - 0.5) * 65,
+            vy: -(90 + Math.random() * 190),
+            life: 1.1 + Math.random() * 0.5,
+            maxLife: 1.6,
+            size: 10 + Math.random() * 16,
+            color: i % 3 === 0 ? rgb(255, 235, 110) : rgb(255, 115, 42),
+            gravityScale: -0.08,
+            fadeOut: true,
+            isGlow: true,
+            isSmoke: false,
+          });
+        }
+        break;
+      }
+      case WeaponId.CHAOS_GRENADE: {
+        const blasts = 1 + Math.floor(Math.random() * 3);
+        const colors = [
+          rgb(255, 65, 210),
+          rgb(255, 235, 60),
+          rgb(75, 255, 220),
+          rgb(165, 85, 255),
+        ];
+        for (let b = 0; b < blasts; b++) {
+          const ox = (Math.random() - 0.5) * 85;
+          const oy = (Math.random() - 0.5) * 40;
+          const col = colors[b % colors.length];
+          this.explodeAt(x + ox, y + oy, p.ownerId, 26 + Math.floor(Math.random() * 24), 72, 44, col, rgb(255, 255, 255), b === 0);
+        }
+        for (let i = 0; i < 6; i++) {
+          const vx = (Math.random() * 2 - 1) * 180;
+          const vy = -(180 + Math.random() * 140);
+          spawned.push(this.makeSub(p.ownerId, WeaponId.CLUSTER_BOMB, x, y - 10, vx, vy, 4.2));
+        }
+        break;
+      }
+      default: {
+        this.explodeAt(
+          x,
+          y,
+          p.ownerId,
+          def.damage,
+          def.blastRadius,
+          def.craterRadius,
+          def.colorPrimary,
+          def.colorSecondary,
+          def.craterRadius >= 50
+        );
+        break;
+      }
+    }
+  }
+
+  private addLightningChain(x: number, y: number, ownerId: number, def: WeaponDef): void {
+    const skyPts: Point2D[] = [];
+    const topX = x + (Math.random() - 0.5) * 80;
+    const segs = 10;
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const px = topX + (x - topX) * t + (i > 0 && i < segs ? (Math.random() - 0.5) * 46 : 0);
+      const py = y * t;
+      skyPts.push({ x: px, y: py });
+    }
+    this.lightnings.push({ points: skyPts, life: 0.55, maxLife: 0.55, color: def.colorPrimary });
+
+    for (const t of this.tanks) {
+      if (!t.alive) continue;
+      const d = Math.hypot(t.x - x, t.y - 12 - y);
+      if (d <= def.blastRadius) {
+        const chain: Point2D[] = [];
+        for (let i = 0; i <= 5; i++) {
+          const u = i / 5;
+          chain.push({
+            x: x + (t.x - x) * u + (Math.random() - 0.5) * 18,
+            y: y + (t.y - 14 - y) * u + (Math.random() - 0.5) * 18,
+          });
+        }
+        this.lightnings.push({ points: chain, life: 0.5, maxLife: 0.5, color: def.colorSecondary });
+        this.damageTank(
+          t,
+          Math.max(14, Math.trunc(def.damage * (1 - d / (def.blastRadius * 1.4)))),
+          ownerId,
+          'PRĄD!'
+        );
+      }
+    }
+    this.spawnBurst(x, y, 22, def.colorPrimary, 190);
+  }
+
+  private explodeAt(
+    x: number,
+    y: number,
+    ownerId: number,
+    damage: number,
+    blastRadius: number,
+    craterRadius: number,
+    colorA: RGBA,
+    colorB: RGBA,
+    big: boolean
+  ): void {
+    if (big) {
+      this.sound.playBoomBig();
+      this.shakeMag = Math.max(this.shakeMag, 14);
+    } else {
+      this.sound.playBoomSmall();
+      this.shakeMag = Math.max(this.shakeMag, 6.5);
+    }
+    if (craterRadius > 1) this.terrain.carveCircle(x, y, craterRadius);
+    this.shockwaves.push({
+      x,
+      y,
+      radius: 6,
+      maxRadius: blastRadius * 1.05,
+      life: big ? 0.55 : 0.36,
+      maxLife: big ? 0.55 : 0.36,
+      color: colorA,
+      strokeWidth: big ? 9 : 5.5,
+    });
+    this.spawnBurst(x, y, big ? 34 : 18, colorA, big ? 240 : 155);
+    this.spawnBurst(x, y, big ? 20 : 10, colorB, big ? 170 : 110);
+    const chunks = big ? 14 : 6;
+    for (let i = 0; i < chunks; i++) {
+      const a = -Math.random() * Math.PI;
+      const sp = 90 + Math.random() * 190;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 40,
+        life: 0.9,
+        maxLife: 0.9,
+        size: 3.5 + Math.random() * 3,
+        color: this.activeBiome.dirtMain,
+        gravityScale: 1.1,
+        fadeOut: true,
+        isGlow: false,
+        isSmoke: false,
+      });
+    }
+
+    if (damage > 0) {
+      for (const t of this.tanks) {
+        if (!t.alive) continue;
+        const d = Math.hypot(t.x - x, t.y - 12 - y);
+        if (d <= blastRadius) {
+          const ratio = clamp(1 - (d / blastRadius) * 0.72, 0.25, 1);
+          const dmg = Math.max(1, Math.trunc(damage * ratio));
+          this.damageTank(t, dmg, ownerId);
+        }
+      }
+    }
+  }
+
+  private damageTank(t: Tank, amount: number, attackerId: number, tag?: string): void {
+    if (!t.alive || amount <= 0) return;
+    t.hp = Math.max(0, t.hp - amount);
+    const txt = tag ? `-${amount} (${tag})` : `-${amount}`;
+    this.floatingTexts.push({
+      x: t.x,
+      y: t.y - 42,
+      text: txt,
+      color: rgb(255, 96, 82),
+      life: 1.35,
+      maxLife: 1.35,
+      scale: amount >= 40 ? 1.25 : 1,
+    });
+    if (attackerId >= 0 && attackerId !== t.id) {
+      const att = this.tanks.find((x) => x.id === attackerId);
+      if (att) {
+        att.damageDealt += amount;
+        att.score += amount * 10;
+      }
+    }
+    if (t.hp <= 0) {
+      t.alive = false;
+      this.sound.playBoomBig();
+      this.shakeMag = Math.max(this.shakeMag, 18);
+      this.shockwaves.push({
+        x: t.x,
+        y: t.y - 10,
+        radius: 10,
+        maxRadius: 115,
+        life: 0.65,
+        maxLife: 0.65,
+        color: rgb(255, 195, 70),
+        strokeWidth: 10,
+      });
+      this.spawnBurst(t.x, t.y - 12, 45, rgb(255, 125, 38), 260);
+      this.spawnBurst(t.x, t.y - 12, 22, t.colorLight, 200);
+      this.terrain.carveCircle(t.x, t.y, 28);
+      this.floatingTexts.push({
+        x: t.x,
+        y: t.y - 68,
+        text: 'ZNISZCZONY!',
+        color: rgb(255, 225, 80),
+        life: 1.9,
+        maxLife: 1.9,
+        scale: 1.35,
+      });
+      if (attackerId >= 0 && attackerId !== t.id) {
+        const att = this.tanks.find((x) => x.id === attackerId);
+        if (att) {
+          att.kills++;
+          att.score += 500;
+        }
+      }
+    }
+  }
+
+  private updateBlackHoles(dt: number): void {
+    const next: BlackHoleEffect[] = [];
+    for (const bh of this.blackHoles) {
+      bh.life -= dt;
+      for (const t of this.tanks) {
+        if (!t.alive) continue;
+        const dx = bh.x - t.x;
+        const dy = bh.y - (t.y - 12);
+        const d = Math.hypot(dx, dy);
+        if (d >= 14 && d <= 220) {
+          const pull = (1 - d / 220) * 95 * dt;
+          t.x = clamp(t.x + (dx / d) * pull, 26, this.terrain.width - 26);
+          if (dy < -12) {
+            t.y -= pull * 0.5;
+            t.falling = true;
+          }
+        }
+      }
+      if (Math.random() < 0.7) {
+        const a = Math.random() * 6.28;
+        const dist = 60 + Math.random() * 55;
+        this.particles.push({
+          x: bh.x + Math.cos(a) * dist,
+          y: bh.y + Math.sin(a) * dist,
+          vx: -Math.cos(a) * 120,
+          vy: -Math.sin(a) * 120,
+          life: 0.36,
+          maxLife: 0.36,
+          size: 4,
+          color: rgb(195, 110, 255),
+          gravityScale: 0,
+          fadeOut: true,
+          isGlow: true,
+          isSmoke: false,
+        });
+      }
+      if (!bh.carved && bh.life <= bh.maxLife * 0.4) {
+        bh.carved = true;
+        this.terrain.carveCircle(bh.x, bh.y, 74, argb(180, 32, 8, 52));
+      }
+      if (bh.life <= 0) {
+        this.explodeAt(bh.x, bh.y, bh.ownerId, 62, 112, 40, rgb(185, 92, 255), rgb(255, 255, 255), true);
+      } else {
+        next.push(bh);
+      }
+    }
+    this.blackHoles = next;
+  }
+
+  private updateFirePools(dt: number): void {
+    const next: FirePool[] = [];
+    for (const fp of this.firePools) {
+      fp.life -= dt;
+      fp.x = clamp(fp.x + fp.vx * dt, 10, this.terrain.width - 10);
+      fp.vx *= 1 - 0.8 * dt;
+      fp.y = this.terrain.findSurfaceY(fp.x, Math.max(0, fp.y - 22)) - 2;
+      fp.tickTimer += dt;
+      if (Math.random() < 0.65) {
+        this.particles.push({
+          x: fp.x + (Math.random() - 0.5) * 8,
+          y: fp.y,
+          vx: (Math.random() - 0.5) * 20,
+          vy: -(45 + Math.random() * 55),
+          life: 0.35,
+          maxLife: 0.35,
+          size: 5,
+          color: Math.random() < 0.5 ? rgb(255, 110, 28) : rgb(255, 225, 70),
+          gravityScale: -0.25,
+          fadeOut: true,
+          isGlow: true,
+          isSmoke: false,
+        });
+      }
+      if (fp.tickTimer >= 0.52) {
+        fp.tickTimer = 0;
+        this.terrain.carveCircle(fp.x, fp.y + 2, 5);
+        for (const t of this.tanks) {
+          if (t.alive && Math.hypot(t.x - fp.x, t.y - fp.y) < 30) {
+            this.damageTank(t, 5, fp.ownerId, 'OGIEŃ');
+          }
+        }
+      }
+      if (fp.life > 0) next.push(fp);
+    }
+    this.firePools = next;
+  }
+
+  private spawnSupplyCrates(count: number): void {
+    for (let i = 0; i < count; i++) {
+      if (this.crates.length >= 5) break;
+      const roll = Math.random();
+      const type =
+        roll < 0.20 ? CrateType.ELITE : roll < 0.48 ? CrateType.REPAIR : CrateType.AMMO;
+      const cx = 90 + Math.random() * (this.terrain.width - 180);
+      this.crates.push({
+        id: this.nextCrateId++,
+        type,
+        x: cx,
+        y: -30 - i * 45,
+        vy: 42,
+        parachuteOpen: true,
+        swayPhase: Math.random() * 6.28,
+        alive: true,
+      });
+    }
+    this.showBanner('ZRZUT ZAOPATRZENIA!');
+  }
+
+  private updateCrates(dt: number): void {
+    const next: Crate[] = [];
+    for (const c of this.crates) {
+      if (!c.alive) continue;
+      const onGround = this.terrain.isSolidF(c.x, c.y + 11);
+      if (onGround) {
+        c.parachuteOpen = false;
+        c.vy = 0;
+      } else {
+        if (c.parachuteOpen) {
+          c.swayPhase += dt * 3.1;
+          c.x = clamp(
+            c.x + (this.wind * 0.42 + Math.sin(c.swayPhase) * 24) * dt,
+            28,
+            this.terrain.width - 28
+          );
+          c.vy = 62;
+        } else {
+          c.vy += this.gravity * 0.7 * dt;
+        }
+        c.y += c.vy * dt;
+        if (c.y >= this.terrain.height - 10) {
+          c.y = this.terrain.height - 10;
+          c.parachuteOpen = false;
+          c.vy = 0;
+        }
+      }
+      for (const t of this.tanks) {
+        if (t.alive && Math.hypot(t.x - c.x, t.y - 12 - c.y) < 30) {
+          this.collectCrate(t, c);
+          break;
+        }
+      }
+      if (c.alive) next.push(c);
+    }
+    this.crates = next;
+  }
+
+  private checkCratePickup(t: Tank): void {
+    for (const c of this.crates) {
+      if (c.alive && Math.hypot(t.x - c.x, t.y - 12 - c.y) < 30) {
+        this.collectCrate(t, c);
+      }
+    }
+  }
+
+  private collectCrate(t: Tank, c: Crate): void {
+    if (!c.alive) return;
+    c.alive = false;
+    t.cratesCollected++;
+    t.score += 120;
+    this.sound.playPickup();
+    const style = CRATE_STYLES[c.type];
+    this.spawnBurst(c.x, c.y, 20, style.colorGlow, 145);
+    switch (c.type) {
+      case CrateType.AMMO: {
+        const pool = [...NON_STARTER_WEAPONS];
+        for (let i = pool.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          const tmp = pool[i];
+          pool[i] = pool[j];
+          pool[j] = tmp;
+        }
+        const picks = pool.slice(0, 2);
+        for (const w of picks) t.addAmmo(w.id, w.crateGrant);
+        this.floatingTexts.push({
+          x: t.x,
+          y: t.y - 46,
+          text: `+${picks[0].name}`,
+          color: style.colorGlow,
+          life: 1.8,
+          maxLife: 1.8,
+          scale: 0.95,
+        });
+        this.floatingTexts.push({
+          x: t.x,
+          y: t.y - 68,
+          text: `+${picks[1].name}`,
+          color: style.colorGlow,
+          life: 1.8,
+          maxLife: 1.8,
+          scale: 0.95,
+        });
+        break;
+      }
+      case CrateType.REPAIR: {
+        const heal = Math.min(35, t.maxHp - t.hp);
+        t.hp += heal;
+        const w = NON_STARTER_WEAPONS[Math.floor(Math.random() * NON_STARTER_WEAPONS.length)];
+        t.addAmmo(w.id, 1);
+        this.floatingTexts.push({
+          x: t.x,
+          y: t.y - 46,
+          text: `+${heal} HP  +${w.name}`,
+          color: rgb(120, 255, 140),
+          life: 1.8,
+          maxLife: 1.8,
+          scale: 0.95,
+        });
+        break;
+      }
+      case CrateType.ELITE: {
+        const w = ELITE_WEAPON_POOL[Math.floor(Math.random() * ELITE_WEAPON_POOL.length)];
+        t.addAmmo(w.id, Math.max(1, w.crateGrant));
+        this.floatingTexts.push({
+          x: t.x,
+          y: t.y - 50,
+          text: `ELITA: +${w.name}!`,
+          color: style.colorGlow,
+          life: 2.0,
+          maxLife: 2.0,
+          scale: 1.1,
+        });
+        break;
+      }
+    }
+  }
+
+  private checkWinOrNextTurn(): void {
+    if (this.screen !== AppScreen.PLAYING) return;
+    const aliveTanks = this.tanks.filter((t) => t.alive);
+    if (aliveTanks.length <= 1) {
+      this.winner = aliveTanks[0] ?? null;
+      this.screen = AppScreen.VICTORY;
+      this.phase = TurnPhase.TURN_TRANSITION;
+      this.weaponDrawerOpen = false;
+      this.botPlan = null;
+      if (!this.victorySoundPlayed) {
+        this.victorySoundPlayed = true;
+        this.sound.playVictory();
+        this.sound.setMusicMode('victory');
+      }
+      return;
+    }
+    this.phase = TurnPhase.TURN_TRANSITION;
+    this.transitionTimer = 0.65;
+  }
+
+  private advanceToNextTank(): void {
+    if (this.screen !== AppScreen.PLAYING) return;
+    const aliveCount = this.tanks.filter((t) => t.alive).length;
+    if (aliveCount <= 1 || this.tanks.length === 0) {
+      this.checkWinOrNextTurn();
+      return;
+    }
+    let nextIdx = (this.currentTankIndex + 1) % this.tanks.length;
+    let guard = 0;
+    while (!this.tanks[nextIdx].alive && guard < this.tanks.length + 1) {
+      nextIdx = (nextIdx + 1) % this.tanks.length;
+      guard++;
+    }
+    this.turnsInRound++;
+    if (this.turnsInRound >= aliveCount) {
+      this.turnsInRound = 0;
+      this.roundNumber++;
+      this.rollWind();
+      if (this.roundNumber % this.config.dropInterval === 0 || (this.roundNumber === 2 && this.crates.length === 0)) {
+        this.spawnSupplyCrates(this.tanks.length >= 4 ? 2 : 1);
+      }
+    }
+    this.beginTurn(nextIdx);
+  }
+
+  private spawnBurst(x: number, y: number, count: number, color: RGBA, speed: number): void {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * 6.28318;
+      const sp = (0.25 + Math.random() * 0.75) * speed;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        life: 0.32 + Math.random() * 0.35,
+        maxLife: 0.67,
+        size: 2.5 + Math.random() * 4.5,
+        color,
+        gravityScale: 0.35,
+        fadeOut: true,
+        isGlow: true,
+        isSmoke: false,
+      });
+    }
+  }
+
+  private updateEffects(dt: number): void {
+    const nextParticles: Particle[] = [];
+    for (const p of this.particles) {
+      p.life -= dt;
+      if (p.life <= 0) continue;
+      p.vy += this.gravity * p.gravityScale * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      nextParticles.push(p);
+    }
+    this.particles = nextParticles;
+
+    const nextSw: Shockwave[] = [];
+    for (const s of this.shockwaves) {
+      s.life -= dt;
+      if (s.life <= 0) continue;
+      const t = 1 - s.life / s.maxLife;
+      s.radius = s.maxRadius * (1 - (1 - t) * (1 - t));
+      nextSw.push(s);
+    }
+    this.shockwaves = nextSw;
+
+    this.beams = this.beams.filter((b) => {
+      b.life -= dt;
+      return b.life > 0;
+    });
+    this.lightnings = this.lightnings.filter((l) => {
+      l.life -= dt;
+      return l.life > 0;
+    });
+
+    const nextFt: FloatingText[] = [];
+    for (const f of this.floatingTexts) {
+      f.life -= dt;
+      f.y -= 36 * dt;
+      if (f.life > 0) nextFt.push(f);
+    }
+    this.floatingTexts = nextFt;
+
+    this.muzzleBlasts = this.muzzleBlasts.filter((m) => {
+      m.life -= dt;
+      return m.life > 0;
+    });
+  }
+
+  release(): void {
+    if (this.terrain) this.terrain.recycle();
+  }
+}
