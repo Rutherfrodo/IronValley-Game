@@ -1,4 +1,11 @@
 import { BotPlan, planBotTurn } from './BotAI';
+import {
+  CampaignLevel,
+  CampaignProgress,
+  getCampaignLevel,
+  loadCampaignProgress,
+  recordCampaignVictory,
+} from './Campaign';
 import { argb, clamp, RGBA, rgb } from './color';
 import {
   AppScreen,
@@ -14,6 +21,7 @@ import {
   FirePool,
   FloatingText,
   GameConfig,
+  GameMode,
   getMapSizeSpec,
   getWindModeSpec,
   LightningArc,
@@ -50,8 +58,18 @@ export class GameEngine {
   readonly sound: SoundEngine;
 
   config: GameConfig = createDefaultConfig();
+  mode: GameMode = GameMode.FREE_PLAY;
   screen: AppScreen = AppScreen.MENU;
   phase: TurnPhase = TurnPhase.AIMING;
+
+  activeCampaignLevel: CampaignLevel | null = null;
+  campaignProgress: CampaignProgress = loadCampaignProgress();
+  campaignResult: {
+    won: boolean;
+    stars: number;
+    reason?: string;
+    levelId: number;
+  } | null = null;
 
   terrain!: Terrain;
   activeBiome: BiomeTheme = BIOME_THEMES[0];
@@ -145,6 +163,9 @@ export class GameEngine {
     this.floatingTexts = [];
     this.muzzleBlasts = [];
     this.winner = null;
+    this.activeCampaignLevel = null;
+    this.campaignResult = null;
+    this.gravity = 360;
     this.victorySoundPlayed = false;
     this.wind = 0;
     this.camX = 700;
@@ -172,6 +193,11 @@ export class GameEngine {
   }
 
   startNewMatch(): void {
+    this.mode = GameMode.FREE_PLAY;
+    this.activeCampaignLevel = null;
+    this.campaignResult = null;
+    this.gravity = 360;
+
     if (this.terrain) this.terrain.recycle();
     const biomeIdx =
       this.config.biomeIndex === 4
@@ -237,8 +263,93 @@ export class GameEngine {
     this.sound.setMusicMode('battle');
     this.beginTurn(this.currentTankIndex);
 
-    // Drop one opening crate in the air so players immediately notice parachute supply drops!
     this.spawnSupplyCrates(1);
+  }
+
+  startCampaignLevel(levelId: number): void {
+    const level = getCampaignLevel(levelId);
+    this.mode = GameMode.CAMPAIGN;
+    this.activeCampaignLevel = level;
+    this.campaignResult = null;
+    this.gravity = 360 * level.gravityScale;
+
+    if (this.terrain) this.terrain.recycle();
+    this.activeBiome = BIOME_THEMES[clamp(level.biomeIndex, 0, BIOME_THEMES.length - 1)];
+    const ms = getMapSizeSpec(level.mapSize);
+    this.terrain = new Terrain(ms.worldW, ms.worldH, this.activeBiome);
+
+    this.tanks = [];
+    this.crates = [];
+    this.projectiles = [];
+    this.particles = [];
+    this.shockwaves = [];
+    this.beams = [];
+    this.lightnings = [];
+    this.blackHoles = [];
+    this.firePools = [];
+    this.floatingTexts = [];
+    this.muzzleBlasts = [];
+    this.victorySoundPlayed = false;
+
+    const total = 1 + level.botCount;
+    const margin = 120;
+    const usable = this.terrain.width - margin * 2;
+    const spacing = usable / Math.max(1, total - 1);
+
+    // Player tank
+    const pPal = TANK_PALETTES[0];
+    const player = new Tank(0, 'Gracz', false, pPal[0], pPal[1], pPal[2], level.playerHp);
+    this.setupTankStart(player, margin);
+    player.maxMoveFuel = level.playerMoveFuel;
+    player.moveFuel = level.playerMoveFuel;
+    player.ammo.clear();
+    for (const [widStr, qty] of Object.entries(level.ammo)) {
+      if (qty !== undefined && (qty === -1 || qty > 0)) {
+        player.ammo.set(widStr as WeaponId, qty);
+      }
+    }
+    player.selectedWeapon = player.firstAvailableWeapon() ?? WeaponId.STANDARD;
+    this.tanks.push(player);
+
+    // Enemy bots (and optional boss as last unit)
+    for (let b = 0; b < level.botCount; b++) {
+      const idx = b + 1;
+      const isBoss = Boolean(level.bossName && b === level.botCount - 1);
+      const pal = isBoss ? TANK_PALETTES[4] : TANK_PALETTES[idx % TANK_PALETTES.length];
+      const botName = isBoss ? level.bossName! : `Wróg ${b + 1}`;
+      const botHp = isBoss && level.bossHp ? level.bossHp : level.botHp;
+      const bot = new Tank(idx, botName, true, pal[0], pal[1], pal[2], botHp);
+      const rawX = margin + idx * spacing + (Math.random() - 0.5) * Math.min(70, spacing * 0.2);
+      this.setupTankStart(bot, rawX);
+      bot.ammo.clear();
+      bot.ammo.set(WeaponId.STANDARD, -1);
+      bot.ammo.set(WeaponId.LIGHT_MORTAR, -1);
+      if (isBoss) {
+        bot.ammo.set(WeaponId.HEAVY_SHELL, 2);
+        bot.ammo.set(WeaponId.CLUSTER_BOMB, 2);
+      } else if (level.act >= 4) {
+        bot.ammo.set(WeaponId.HEAVY_SHELL, 1);
+      }
+      bot.selectedWeapon = WeaponId.STANDARD;
+      this.tanks.push(bot);
+    }
+
+    this.roundNumber = 1;
+    this.turnsInRound = 0;
+    this.currentTankIndex = 0;
+    this.winner = null;
+    this.weaponDrawerOpen = false;
+    this.overviewZoom = false;
+    this.userPanning = false;
+    this.rollWind();
+    this.screen = AppScreen.PLAYING;
+    this.sound.setMusicMode('battle');
+    this.beginTurn(0);
+    this.showBanner(`Misja ${level.id}: ${level.title}`);
+
+    if (!level.noDrops && level.act <= 3) {
+      this.spawnSupplyCrates(1, false);
+    }
   }
 
   private setupTankStart(t: Tank, rawX: number): void {
@@ -267,7 +378,8 @@ export class GameEngine {
   }
 
   private rollWind(): void {
-    const m = getWindModeSpec(this.config.windMode).maxWind;
+    const mode = this.activeCampaignLevel ? this.activeCampaignLevel.windMode : this.config.windMode;
+    const m = getWindModeSpec(mode).maxWind;
     this.wind = m <= 0 ? 0 : Math.round((Math.random() * 2 - 1) * m);
   }
 
@@ -283,21 +395,33 @@ export class GameEngine {
       this.checkWinOrNextTurn();
       return;
     }
+    const baseFuel =
+      this.activeCampaignLevel && !t.isBot ? this.activeCampaignLevel.playerMoveFuel : 96;
     if (t.frozenTurns > 0) {
       t.frozenTurns--;
-      t.maxMoveFuel = 48;
+      t.maxMoveFuel = Math.round(baseFuel * 0.5);
     } else {
-      t.maxMoveFuel = 96;
+      t.maxMoveFuel = baseFuel;
     }
     t.moveFuel = t.maxMoveFuel;
     if (!t.hasAmmo(t.selectedWeapon)) {
-      t.selectedWeapon = WeaponId.STANDARD;
+      const fallback = t.firstAvailableWeapon();
+      if (fallback) {
+        t.selectedWeapon = fallback;
+      } else if (this.mode === GameMode.CAMPAIGN && !t.isBot) {
+        this.finishCampaign(false, 'Brak amunicji!');
+        return;
+      }
     }
     this.userPanning = false;
     this.weaponDrawerOpen = false;
     this.targetCamX = t.x;
     this.targetCamY = t.y - 60;
-    this.showBanner(`Runda ${this.roundNumber}  •  ${t.name}`);
+    const roundLabel =
+      this.activeCampaignLevel?.turnLimit != null
+        ? `Runda ${this.roundNumber}/${this.activeCampaignLevel.turnLimit}`
+        : `Runda ${this.roundNumber}`;
+    this.showBanner(`${roundLabel}  •  ${t.name}`);
     if (t.isBot) {
       this.phase = TurnPhase.BOT_THINKING;
       this.botPlan = planBotTurn(
@@ -307,7 +431,7 @@ export class GameEngine {
         this.terrain,
         this.wind,
         this.gravity,
-        this.config.difficulty
+        this.activeCampaignLevel ? this.activeCampaignLevel.difficulty : this.config.difficulty
       );
       this.botThinkTimer = 0;
       this.botMovedSoFar = 0;
@@ -370,7 +494,16 @@ export class GameEngine {
     if (this.phase !== TurnPhase.AIMING && this.phase !== TurnPhase.BOT_THINKING) return;
     const t = this.activeTank();
     if (!t) return;
-    if (!t.hasAmmo(t.selectedWeapon)) t.selectedWeapon = WeaponId.STANDARD;
+    if (!t.hasAmmo(t.selectedWeapon)) {
+      const fallback = t.firstAvailableWeapon();
+      if (!fallback) {
+        if (this.mode === GameMode.CAMPAIGN && !t.isBot) {
+          this.finishCampaign(false, 'Brak amunicji!');
+        }
+        return;
+      }
+      t.selectedWeapon = fallback;
+    }
     const wid = t.selectedWeapon;
     const def = getWeapon(wid);
 
@@ -1575,12 +1708,21 @@ export class GameEngine {
     this.firePools = next;
   }
 
-  private spawnSupplyCrates(count: number): void {
+  private spawnSupplyCrates(count: number, showBanner = true): void {
+    if (this.activeCampaignLevel?.noDrops) return;
     for (let i = 0; i < count; i++) {
       if (this.crates.length >= 5) break;
       const roll = Math.random();
-      const type =
-        roll < 0.20 ? CrateType.ELITE : roll < 0.48 ? CrateType.REPAIR : CrateType.AMMO;
+      const noHeal = Boolean(this.activeCampaignLevel?.noHealDrops);
+      const type = noHeal
+        ? roll < 0.28
+          ? CrateType.ELITE
+          : CrateType.AMMO
+        : roll < 0.20
+          ? CrateType.ELITE
+          : roll < 0.48
+            ? CrateType.REPAIR
+            : CrateType.AMMO;
       const cx = 90 + Math.random() * (this.terrain.width - 180);
       this.crates.push({
         id: this.nextCrateId++,
@@ -1593,7 +1735,7 @@ export class GameEngine {
         alive: true,
       });
     }
-    this.showBanner('ZRZUT ZAOPATRZENIA!');
+    if (showBanner) this.showBanner('ZRZUT ZAOPATRZENIA!');
   }
 
   private updateCrates(dt: number): void {
@@ -1714,8 +1856,68 @@ export class GameEngine {
     }
   }
 
+  private finishCampaign(won: boolean, reason?: string): void {
+    const level = this.activeCampaignLevel;
+    const player = this.tanks.find((t) => !t.isBot) ?? this.tanks[0];
+    let stars = 0;
+    if (won && level && player) {
+      stars = 1;
+      if (player.hp >= player.maxHp * 0.5) stars++;
+      if (this.roundNumber <= level.parRounds) stars++;
+      this.campaignProgress = recordCampaignVictory(
+        level.id,
+        stars,
+        player.score,
+        this.roundNumber
+      );
+      this.winner = player;
+    } else {
+      this.winner = this.tanks.find((t) => t.alive && t.isBot) ?? null;
+    }
+    this.campaignResult = {
+      won,
+      stars,
+      reason,
+      levelId: level?.id ?? 1,
+    };
+    this.screen = AppScreen.VICTORY;
+    this.phase = TurnPhase.TURN_TRANSITION;
+    this.weaponDrawerOpen = false;
+    this.botPlan = null;
+    if (!this.victorySoundPlayed) {
+      this.victorySoundPlayed = true;
+      if (won) {
+        this.sound.playVictory();
+        this.sound.setMusicMode('victory');
+      } else {
+        this.sound.playBoomBig();
+        this.sound.setMusicMode('menu');
+      }
+    }
+  }
+
   private checkWinOrNextTurn(): void {
     if (this.screen !== AppScreen.PLAYING) return;
+    if (this.mode === GameMode.CAMPAIGN && this.activeCampaignLevel) {
+      const player = this.tanks.find((t) => !t.isBot);
+      const aliveBots = this.tanks.filter((t) => t.isBot && t.alive);
+      if (!player || !player.alive) {
+        this.finishCampaign(false, 'Czołg zniszczony!');
+        return;
+      }
+      if (aliveBots.length === 0) {
+        this.finishCampaign(true);
+        return;
+      }
+      if (!player.hasAnyAmmo() && this.crates.length === 0) {
+        this.finishCampaign(false, 'Brak amunicji!');
+        return;
+      }
+      this.phase = TurnPhase.TURN_TRANSITION;
+      this.transitionTimer = 0.65;
+      return;
+    }
+
     const aliveTanks = this.tanks.filter((t) => t.alive);
     if (aliveTanks.length <= 1) {
       this.winner = aliveTanks[0] ?? null;
@@ -1741,6 +1943,14 @@ export class GameEngine {
       this.checkWinOrNextTurn();
       return;
     }
+    if (this.mode === GameMode.CAMPAIGN) {
+      const player = this.tanks.find((t) => !t.isBot);
+      const aliveBots = this.tanks.filter((t) => t.isBot && t.alive);
+      if (!player || !player.alive || aliveBots.length === 0) {
+        this.checkWinOrNextTurn();
+        return;
+      }
+    }
     let nextIdx = (this.currentTankIndex + 1) % this.tanks.length;
     let guard = 0;
     while (!this.tanks[nextIdx].alive && guard < this.tanks.length + 1) {
@@ -1748,11 +1958,29 @@ export class GameEngine {
       guard++;
     }
     this.turnsInRound++;
+    if (this.activeCampaignLevel?.windShiftEveryTurn) {
+      this.rollWind();
+    }
     if (this.turnsInRound >= aliveCount) {
       this.turnsInRound = 0;
       this.roundNumber++;
-      this.rollWind();
-      if (this.roundNumber % this.config.dropInterval === 0 || (this.roundNumber === 2 && this.crates.length === 0)) {
+      if (
+        this.activeCampaignLevel?.turnLimit != null &&
+        this.roundNumber > this.activeCampaignLevel.turnLimit
+      ) {
+        this.finishCampaign(false, 'Przekroczono limit rund!');
+        return;
+      }
+      if (!this.activeCampaignLevel?.windShiftEveryTurn) {
+        this.rollWind();
+      }
+      const dropInt = this.activeCampaignLevel
+        ? this.activeCampaignLevel.dropInterval
+        : this.config.dropInterval;
+      if (
+        !this.activeCampaignLevel?.noDrops &&
+        (this.roundNumber % dropInt === 0 || (this.roundNumber === 2 && this.crates.length === 0))
+      ) {
         this.spawnSupplyCrates(this.tanks.length >= 4 ? 2 : 1);
       }
     }

@@ -6,6 +6,11 @@ export enum AppScreen {
   VICTORY = 'VICTORY',
 }
 
+export enum GameMode {
+  FREE_PLAY = 'FREE_PLAY',
+  CAMPAIGN = 'CAMPAIGN',
+}
+
 export enum TurnPhase {
   AIMING = 'AIMING',
   BOT_THINKING = 'BOT_THINKING',
@@ -318,7 +323,7 @@ export class Tank {
   vy = 0;
   tiltAngle = 0;
   hp = 100;
-  readonly maxHp = 100;
+  maxHp = 100;
   alive = true;
   angleDeg = 45;
   power = 55;
@@ -345,7 +350,8 @@ export class Tank {
     isBot: boolean,
     colorLight: RGBA,
     colorDark: RGBA,
-    colorTrim: RGBA
+    colorTrim: RGBA,
+    maxHp = 100
   ) {
     this.id = id;
     this.name = name;
@@ -353,11 +359,27 @@ export class Tank {
     this.colorLight = colorLight;
     this.colorDark = colorDark;
     this.colorTrim = colorTrim;
+    this.maxHp = maxHp;
+    this.hp = maxHp;
   }
 
   hasAmmo(id: WeaponId): boolean {
     const count = this.ammo.get(id) ?? 0;
     return count === -1 || count > 0;
+  }
+
+  hasAnyAmmo(): boolean {
+    for (const count of this.ammo.values()) {
+      if (count === -1 || count > 0) return true;
+    }
+    return false;
+  }
+
+  firstAvailableWeapon(): WeaponId | null {
+    for (const [id, count] of this.ammo.entries()) {
+      if (count === -1 || count > 0) return id;
+    }
+    return null;
   }
 
   consumeAmmo(id: WeaponId): void {
@@ -367,7 +389,7 @@ export class Tank {
       const next = count - 1;
       if (next <= 0) {
         this.ammo.delete(id);
-        this.selectedWeapon = WeaponId.STANDARD;
+        this.selectedWeapon = this.firstAvailableWeapon() ?? WeaponId.STANDARD;
       } else {
         this.ammo.set(id, next);
       }

@@ -153,7 +153,11 @@ export class GameRenderer {
     ctx.drawImage(engine.terrain.canvas, 0, 0);
     this.drawWorldBorderGlow(ctx, engine, theme);
 
-    if (engine.screen === AppScreen.PLAYING && engine.phase === TurnPhase.AIMING) {
+    if (
+      engine.screen === AppScreen.PLAYING &&
+      engine.phase === TurnPhase.AIMING &&
+      !engine.activeCampaignLevel?.noAimPreview
+    ) {
       const active = engine.activeTank();
       if (active && !active.isBot) this.drawAimPreview(ctx, engine, active);
     }

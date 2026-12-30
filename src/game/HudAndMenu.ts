@@ -14,6 +14,13 @@ import {
   rgb,
   setRect,
 } from './color';
+import {
+  ACT_NAMES,
+  CAMPAIGN_LEVELS,
+  countCompletedLevels,
+  countTotalStars,
+  getCampaignLevel,
+} from './Campaign';
 import { GameEngine } from './GameEngine';
 import { CameraTransform } from './GameRenderer';
 import {
@@ -21,6 +28,7 @@ import {
   ArsenalMode,
   BIOME_THEMES,
   DIFFICULTIES,
+  GameMode,
   getArsenalLabel,
   getDifficultySpec,
   getMapSizeSpec,
@@ -76,11 +84,21 @@ export class HudAndMenu {
   private maxDrawerScroll = 0;
   private pressedWeaponId: WeaponId | null = null;
 
-  // Menu / Victory
+  // Menu / Campaign / Victory
+  private menuTab: 'FREE_PLAY' | 'CAMPAIGN' = 'FREE_PLAY';
+  private selectedAct = 1;
+  private selectedLevelId = 1;
   private menuButtons: Array<{ id: string; rect: Rect }> = [];
+  private actTabRects: Array<{ act: number; rect: Rect }> = [];
+  private levelCardRects: Array<{ id: number; rect: Rect }> = [];
+  private readonly rectTabFree: Rect = makeRect();
+  private readonly rectTabCampaign: Rect = makeRect();
   private readonly rectStartBattle: Rect = makeRect();
+  private readonly rectStartCampaign: Rect = makeRect();
   private readonly rectRematch: Rect = makeRect();
   private readonly rectBackMenu: Rect = makeRect();
+  private readonly rectNextLevel: Rect = makeRect();
+  private readonly rectVictoryCampaign: Rect = makeRect();
 
   // Control state
   holdingMoveDir = 0;
@@ -117,6 +135,9 @@ export class HudAndMenu {
 
   constructor(engine: GameEngine) {
     this.engine = engine;
+    const unlocked = clamp(this.engine.campaignProgress.unlockedLevel, 1, 50);
+    this.selectedLevelId = unlocked;
+    this.selectedAct = getCampaignLevel(unlocked).act;
   }
 
   onResize(w: number, h: number): void {
@@ -355,39 +376,84 @@ export class HudAndMenu {
   private drawMenu(ctx: CanvasRenderingContext2D): void {
     const u = this.u;
     this.menuButtons = [];
-    ctx.fillStyle = cssArgb(138, 10, 8, 22);
+    this.actTabRects = [];
+    this.levelCardRects = [];
+    ctx.fillStyle = cssArgb(142, 10, 8, 22);
     ctx.fillRect(0, 0, this.viewW, this.viewH);
 
-    const cardW = Math.min(this.viewW * 0.92, 720 * u);
-    const cardH = Math.min(this.viewH * 0.90, 355 * u);
+    const cardW = Math.min(this.viewW * 0.94, 740 * u);
+    const cardH = Math.min(this.viewH * 0.92, 376 * u);
     const left = (this.viewW - cardW) * 0.5;
     const top = (this.viewH - cardH) * 0.5;
 
     const grad = ctx.createLinearGradient(left, top, left, top + cardH);
-    grad.addColorStop(0, cssArgb(240, 26, 20, 48));
-    grad.addColorStop(1, cssArgb(245, 14, 16, 30));
+    grad.addColorStop(0, cssArgb(242, 26, 20, 48));
+    grad.addColorStop(1, cssArgb(246, 14, 16, 30));
     drawRoundRectPath(ctx, left, top, cardW, cardH, 18 * u);
     ctx.fillStyle = grad;
     ctx.fill();
-    ctx.strokeStyle = cssArgb(160, 175, 115, 255);
+    ctx.strokeStyle = cssArgb(165, 175, 115, 255);
     ctx.lineWidth = 2.2 * u;
     ctx.stroke();
 
-    this.setFont(ctx, 34 * u, 'center');
+    this.setFont(ctx, 29 * u, 'center');
     ctx.fillStyle = 'rgb(255, 220, 92)';
-    ctx.fillText('IRON VOLLEY', this.viewW * 0.5, top + 40 * u);
-    this.setFont(ctx, 13.5 * u, 'center');
+    ctx.fillText('IRON VOLLEY', this.viewW * 0.5, top + 32 * u);
+
+    // Mode switch tabs: Free Play | Campaign (50)
+    const tabGap = 10 * u;
+    const tabsW = Math.min(cardW - 40 * u, 420 * u);
+    const singleTabW = (tabsW - tabGap) * 0.5;
+    const tabH = 28 * u;
+    const tabTop = top + 41 * u;
+    const tabsLeft = this.viewW * 0.5 - tabsW * 0.5;
+
+    setRect(this.rectTabFree, tabsLeft, tabTop, tabsLeft + singleTabW, tabTop + tabH);
+    setRect(
+      this.rectTabCampaign,
+      tabsLeft + singleTabW + tabGap,
+      tabTop,
+      tabsLeft + tabsW,
+      tabTop + tabH
+    );
+
+    const drawModeTab = (r: Rect, label: string, active: boolean): void => {
+      drawRoundRectPath(ctx, r.left, r.top, rectWidth(r), rectHeight(r), 9 * u);
+      ctx.fillStyle = active ? cssArgb(240, 88, 60, 162) : cssArgb(180, 34, 28, 58);
+      ctx.fill();
+      ctx.strokeStyle = active ? 'rgb(255, 222, 94)' : cssArgb(120, 130, 165, 210);
+      ctx.lineWidth = (active ? 2.0 : 1.2) * u;
+      ctx.stroke();
+      this.setFont(ctx, 12.2 * u, 'center');
+      ctx.fillStyle = active ? '#ffffff' : 'rgb(198, 190, 232)';
+      ctx.fillText(label, rectCenterX(r), rectCenterY(r) + 4.3 * u);
+    };
+
+    const doneCount = countCompletedLevels(this.engine.campaignProgress);
+    drawModeTab(this.rectTabFree, 'TRYB SWOBODNY', this.menuTab === 'FREE_PLAY');
+    drawModeTab(
+      this.rectTabCampaign,
+      doneCount > 0 ? `KAMPANIA (${doneCount}/50)` : 'KAMPANIA (50)',
+      this.menuTab === 'CAMPAIGN'
+    );
+
+    if (this.menuTab === 'CAMPAIGN') {
+      this.drawCampaignPanel(ctx, left, top, cardW, cardH);
+      return;
+    }
+
+    this.setFont(ctx, 12.2 * u, 'center');
     ctx.fillStyle = 'rgb(198, 175, 245)';
-    ctx.fillText('30 broni • zniszczalny teren • zrzuty ze spadochronem', this.viewW * 0.5, top + 60 * u);
+    ctx.fillText('30 broni • zniszczalny teren • zrzuty ze spadochronem', this.viewW * 0.5, top + 85 * u);
 
     const colGap = 16 * u;
     const padX = 20 * u;
     const colW = (cardW - colGap - padX * 2) * 0.5;
     const c1X = left + padX;
     const c2X = c1X + colW + colGap;
-    const rowStart = top + 74 * u;
-    const rowH = 44 * u;
-    const rowStep = 51 * u;
+    const rowStart = top + 95 * u;
+    const rowH = Math.min(44 * u, (cardH - 166 * u) / 4 - 5 * u);
+    const rowStep = rowH + 6 * u;
     const cfg = this.engine.config;
 
     this.drawOptionRow(ctx, c1X, rowStart, colW, rowH, 'Gracze (ekran):', `${cfg.humanPlayers}`, 'H_DEC', 'H_INC');
@@ -402,37 +468,264 @@ export class HudAndMenu {
     this.drawOptionRow(ctx, c2X, rowStart + rowStep * 3, colW, rowH, 'Arsenał:', getArsenalLabel(cfg.arsenalMode), 'AR_DEC', 'AR_INC');
 
     const totalTanks = clamp(cfg.humanPlayers + cfg.botPlayers, 2, 6);
-    this.setFont(ctx, 12.5 * u, 'center');
+    this.setFont(ctx, 12 * u, 'center');
     ctx.fillStyle = 'rgb(160, 220, 255)';
-    ctx.fillText(`Łącznie na mapie: ${totalTanks} czołgów (min. 2, maks. 6)`, this.viewW * 0.5, top + cardH - 62 * u);
+    ctx.fillText(`Łącznie na mapie: ${totalTanks} czołgów (min. 2, maks. 6)`, this.viewW * 0.5, top + cardH - 59 * u);
 
     const bw = cardW * 0.46;
-    const bh = 46 * u;
+    const bh = 42 * u;
     setRect(
       this.rectStartBattle,
       this.viewW * 0.5 - bw * 0.5,
-      top + cardH - bh - 12 * u,
+      top + cardH - bh - 11 * u,
       this.viewW * 0.5 + bw * 0.5,
-      top + cardH - 12 * u
+      top + cardH - 11 * u
     );
-    const btnGrad = ctx.createLinearGradient(
-      this.rectStartBattle.left,
-      this.rectStartBattle.top,
-      this.rectStartBattle.left,
-      this.rectStartBattle.bottom
+    this.drawPrimaryButton(ctx, this.rectStartBattle, 'ROZPOCZNIJ BITWĘ!', true);
+  }
+
+  private drawCampaignPanel(
+    ctx: CanvasRenderingContext2D,
+    left: number,
+    top: number,
+    cardW: number,
+    cardH: number
+  ): void {
+    const u = this.u;
+    const padX = 18 * u;
+    const innerW = cardW - padX * 2;
+    const prog = this.engine.campaignProgress;
+    const unlocked = prog.unlockedLevel;
+    const totalStars = countTotalStars(prog);
+    const done = countCompletedLevels(prog);
+
+    // Subtitle with active act + overall progress
+    this.setFont(ctx, 11.8 * u, 'center');
+    ctx.fillStyle = 'rgb(206, 224, 255)';
+    ctx.fillText(
+      `${ACT_NAMES[this.selectedAct - 1]}   •   Ukończono: ${done}/50   •   ★ ${totalStars}/150`,
+      this.viewW * 0.5,
+      top + 85 * u
     );
-    btnGrad.addColorStop(0, 'rgb(255, 168, 42)');
-    btnGrad.addColorStop(1, 'rgb(225, 72, 28)');
-    drawRoundRectPath(ctx, this.rectStartBattle.left, this.rectStartBattle.top, bw, bh, bh * 0.35);
-    ctx.fillStyle = btnGrad;
+
+    // 5 Act tabs
+    const actLabels = ['AKT I', 'AKT II', 'AKT III', 'AKT IV', 'AKT V'];
+    const actGap = 6 * u;
+    const actW = (innerW - actGap * 4) / 5;
+    const actH = 25 * u;
+    const actTop = top + 93 * u;
+    for (let a = 1; a <= 5; a++) {
+      const ax = left + padX + (a - 1) * (actW + actGap);
+      const r: Rect = { left: ax, top: actTop, right: ax + actW, bottom: actTop + actH };
+      this.actTabRects.push({ act: a, rect: r });
+
+      const active = a === this.selectedAct;
+      const startLv = (a - 1) * 10 + 1;
+      const actUnlocked = unlocked >= startLv;
+      let actDone = 0;
+      for (let id = startLv; id < startLv + 10; id++) {
+        if (prog.completed[id]) actDone++;
+      }
+
+      drawRoundRectPath(ctx, r.left, r.top, rectWidth(r), rectHeight(r), 7 * u);
+      ctx.fillStyle = active
+        ? cssArgb(240, 82, 58, 152)
+        : actUnlocked
+          ? cssArgb(190, 38, 32, 66)
+          : cssArgb(120, 24, 24, 38);
+      ctx.fill();
+      ctx.strokeStyle = active
+        ? 'rgb(255, 220, 92)'
+        : actUnlocked
+          ? cssArgb(115, 130, 175, 220)
+          : cssArgb(65, 90, 95, 115);
+      ctx.lineWidth = (active ? 1.9 : 1.1) * u;
+      ctx.stroke();
+
+      this.setFont(ctx, 10.8 * u, 'center');
+      ctx.fillStyle = active ? '#ffffff' : actUnlocked ? 'rgb(200, 210, 238)' : 'rgb(122, 128, 145)';
+      ctx.fillText(`${actLabels[a - 1]} (${actDone}/10)`, rectCenterX(r), rectCenterY(r) + 3.8 * u);
+    }
+
+    // 5x2 Level grid for the selected act
+    const bh = 40 * u;
+    const btnBottom = top + cardH - 10 * u;
+    const btnTop = btnBottom - bh;
+    const briefH = 52 * u;
+    const briefTop = btnTop - 8 * u - briefH;
+    const gridTop = actTop + actH + 8 * u;
+    const gridH = Math.max(92 * u, briefTop - 8 * u - gridTop);
+    const cols = 5;
+    const rows = 2;
+    const gGapX = 8 * u;
+    const gGapY = 7 * u;
+    const cellW = (innerW - gGapX * (cols - 1)) / cols;
+    const cellH = (gridH - gGapY * (rows - 1)) / rows;
+
+    const actLevels = CAMPAIGN_LEVELS.filter((lv) => lv.act === this.selectedAct);
+    for (let i = 0; i < actLevels.length; i++) {
+      const lv = actLevels[i];
+      const rIdx = Math.floor(i / cols);
+      const cIdx = i % cols;
+      const cx = left + padX + cIdx * (cellW + gGapX);
+      const cy = gridTop + rIdx * (cellH + gGapY);
+      const cellRect: Rect = { left: cx, top: cy, right: cx + cellW, bottom: cy + cellH };
+      this.levelCardRects.push({ id: lv.id, rect: cellRect });
+
+      const isUnlocked = lv.id <= unlocked;
+      const isSelected = lv.id === this.selectedLevelId;
+      const rec = prog.completed[lv.id];
+      const isBoss = Boolean(lv.bossName);
+
+      drawRoundRectPath(ctx, cx, cy, cellW, cellH, 9 * u);
+      if (isSelected) {
+        ctx.fillStyle = isBoss ? cssArgb(245, 98, 42, 46) : cssArgb(245, 68, 52, 128);
+      } else if (!isUnlocked) {
+        ctx.fillStyle = cssArgb(135, 22, 22, 34);
+      } else if (isBoss) {
+        ctx.fillStyle = cssArgb(220, 74, 30, 38);
+      } else if (rec) {
+        ctx.fillStyle = cssArgb(215, 36, 56, 72);
+      } else {
+        ctx.fillStyle = cssArgb(205, 36, 34, 62);
+      }
+      ctx.fill();
+
+      ctx.strokeStyle = isSelected
+        ? 'rgb(255, 226, 94)'
+        : isBoss && isUnlocked
+          ? 'rgb(255, 130, 78)'
+          : rec
+            ? 'rgb(106, 224, 152)'
+            : isUnlocked
+              ? cssArgb(135, 148, 185, 230)
+              : cssArgb(70, 95, 100, 120);
+      ctx.lineWidth = (isSelected ? 2.3 : 1.3) * u;
+      ctx.stroke();
+
+      // Level number
+      this.setFont(ctx, 13.5 * u, 'left');
+      ctx.fillStyle = isUnlocked ? (isBoss ? 'rgb(255, 198, 92)' : '#ffffff') : 'rgb(112, 118, 135)';
+      ctx.fillText(`#${lv.id}`, cx + 7 * u, cy + 17 * u);
+
+      // Stars or lock/boss indicator
+      if (!isUnlocked) {
+        this.setFont(ctx, 12 * u, 'right');
+        ctx.fillStyle = 'rgb(122, 128, 145)';
+        ctx.fillText('🔒', cx + cellW - 7 * u, cy + 17 * u);
+      } else if (rec) {
+        const starStr = '★'.repeat(rec.stars) + '☆'.repeat(3 - rec.stars);
+        this.setFont(ctx, 10.8 * u, 'right');
+        ctx.fillStyle = 'rgb(255, 220, 82)';
+        ctx.fillText(starStr, cx + cellW - 6 * u, cy + 16 * u);
+      } else if (isBoss) {
+        this.setFont(ctx, 9.2 * u, 'right');
+        ctx.fillStyle = 'rgb(255, 142, 82)';
+        ctx.fillText('BOSS', cx + cellW - 6 * u, cy + 15.5 * u);
+      }
+
+      // Mission short title
+      const maxTitleChars = 15;
+      const shortTitle =
+        lv.title.length > maxTitleChars ? `${lv.title.slice(0, maxTitleChars - 1)}…` : lv.title;
+      this.setFont(ctx, 10.2 * u, 'left');
+      ctx.fillStyle = isUnlocked ? 'rgb(218, 228, 250)' : 'rgb(104, 110, 128)';
+      ctx.fillText(shortTitle, cx + 7 * u, cy + cellH - 18 * u);
+
+      // Bottom subtle status/modifier count
+      this.setFont(ctx, 9.2 * u, 'left');
+      ctx.fillStyle = isBoss && isUnlocked ? 'rgb(255, 178, 125)' : 'rgb(150, 198, 232)';
+      const subLabel = isBoss
+        ? `Boss ${lv.bossHp ?? lv.botHp} HP`
+        : `${lv.botCount} ${lv.botCount === 1 ? 'bot' : 'boty'} • ${lv.botHp} HP`;
+      ctx.fillText(subLabel, cx + 7 * u, cy + cellH - 6 * u);
+    }
+
+    // Selected mission briefing bar
+    const selLvl = getCampaignLevel(this.selectedLevelId);
+    const selUnlocked = selLvl.id <= unlocked;
+    const selRec = prog.completed[selLvl.id];
+
+    drawRoundRectPath(ctx, left + padX, briefTop, innerW, briefH, 10 * u);
+    ctx.fillStyle = cssArgb(215, 22, 24, 46);
     ctx.fill();
-    ctx.strokeStyle = 'rgb(255, 240, 165)';
-    ctx.lineWidth = 2.2 * u;
+    ctx.strokeStyle = selLvl.bossName ? 'rgb(255, 140, 78)' : cssArgb(145, 140, 185, 255);
+    ctx.lineWidth = 1.4 * u;
     ctx.stroke();
 
-    this.setFont(ctx, 18.5 * u, 'center');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText('ROZPOCZNIJ BITWĘ!', rectCenterX(this.rectStartBattle), rectCenterY(this.rectStartBattle) + 6.5 * u);
+    const enemyDesc = selLvl.bossName
+      ? `BOSS: ${selLvl.bossName} (${selLvl.bossHp ?? selLvl.botHp} HP)${selLvl.botCount > 0 ? ` + ${selLvl.botCount} esk.` : ''}`
+      : `${selLvl.botCount} ${selLvl.botCount === 1 ? 'przeciwnik' : 'przeciwników'} (${selLvl.botHp} HP)`;
+    const hpNote = selLvl.playerHp !== 100 ? ` • Ty: ${selLvl.playerHp} HP` : '';
+
+    this.setFont(ctx, 12.2 * u, 'left');
+    ctx.fillStyle = 'rgb(255, 226, 102)';
+    ctx.fillText(`Misja ${selLvl.id}: ${selLvl.title}`, left + padX + 12 * u, briefTop + 19 * u);
+
+    this.setFont(ctx, 10.6 * u, 'right');
+    ctx.fillStyle = selLvl.bossName ? 'rgb(255, 168, 108)' : 'rgb(200, 220, 248)';
+    ctx.fillText(`${enemyDesc}${hpNote}`, left + padX + innerW - 12 * u, briefTop + 19 * u);
+
+    // Modifiers line (clipped so it never overflows)
+    const modText =
+      selLvl.modifiers.length > 0 ? selLvl.modifiers.join('  •  ') : 'Standardowe zasady bitwy';
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left + padX + 10 * u, briefTop + 25 * u, innerW - 20 * u, briefH - 28 * u);
+    ctx.clip();
+    this.setFont(ctx, 10.4 * u, 'left');
+    ctx.fillStyle = 'rgb(162, 220, 255)';
+    ctx.fillText(modText, left + padX + 12 * u, briefTop + 40 * u);
+    ctx.restore();
+
+    if (selRec) {
+      this.setFont(ctx, 10.2 * u, 'right');
+      ctx.fillStyle = 'rgb(138, 238, 170)';
+      ctx.fillText(
+        `Rekord: ${selRec.bestScore} pkt (${selRec.bestRounds} rund)`,
+        left + padX + innerW - 12 * u,
+        briefTop + 40 * u
+      );
+    }
+
+    // Start Campaign button
+    const bw = cardW * 0.46;
+    setRect(
+      this.rectStartCampaign,
+      this.viewW * 0.5 - bw * 0.5,
+      btnTop,
+      this.viewW * 0.5 + bw * 0.5,
+      btnBottom
+    );
+    this.drawPrimaryButton(
+      ctx,
+      this.rectStartCampaign,
+      selUnlocked ? `ZAGRAJ MISJĘ #${selLvl.id}` : 'ZABLOKOWANA',
+      selUnlocked
+    );
+  }
+
+  private drawPrimaryButton(ctx: CanvasRenderingContext2D, r: Rect, label: string, enabled: boolean): void {
+    const u = this.u;
+    const bh = rectHeight(r);
+    const btnGrad = ctx.createLinearGradient(r.left, r.top, r.left, r.bottom);
+    if (enabled) {
+      btnGrad.addColorStop(0, 'rgb(255, 168, 42)');
+      btnGrad.addColorStop(1, 'rgb(225, 72, 28)');
+    } else {
+      btnGrad.addColorStop(0, 'rgb(74, 76, 92)');
+      btnGrad.addColorStop(1, 'rgb(48, 50, 64)');
+    }
+    drawRoundRectPath(ctx, r.left, r.top, rectWidth(r), bh, bh * 0.35);
+    ctx.fillStyle = btnGrad;
+    ctx.fill();
+    ctx.strokeStyle = enabled ? 'rgb(255, 240, 165)' : 'rgb(112, 118, 136)';
+    ctx.lineWidth = (enabled ? 2.2 : 1.4) * u;
+    ctx.stroke();
+
+    this.setFont(ctx, 17 * u, 'center');
+    ctx.fillStyle = enabled ? '#ffffff' : 'rgb(185, 190, 206)';
+    ctx.fillText(label, rectCenterX(r), rectCenterY(r) + 6 * u);
   }
 
   private drawOptionRow(
@@ -575,15 +868,21 @@ export class HudAndMenu {
     ctx.lineWidth = 1.5 * u;
     ctx.stroke();
 
-    // Left half: round + wind label + directional wind meter
+    // Left half: mission/round + wind label + directional wind meter
+    const lvl = this.engine.mode === GameMode.CAMPAIGN ? this.engine.activeCampaignLevel : null;
+    const roundTag = lvl
+      ? lvl.turnLimit != null
+        ? `M${lvl.id} R${this.engine.roundNumber}/${lvl.turnLimit}`
+        : `M${lvl.id} R${this.engine.roundNumber}`
+      : `R${this.engine.roundNumber}`;
     const wInt = Math.round(this.engine.wind);
     const wStr =
       wInt === 0
-        ? `R${this.engine.roundNumber} • WIATR 0`
+        ? `${roundTag} • WIATR 0`
         : wInt > 0
-          ? `R${this.engine.roundNumber} • WIATR ${wInt} ▶`
-          : `R${this.engine.roundNumber} • WIATR ◀ ${Math.abs(wInt)}`;
-    this.setFont(ctx, 11.8 * u, 'center');
+          ? `${roundTag} • WIATR ${wInt} ▶`
+          : `${roundTag} • WIATR ◀ ${Math.abs(wInt)}`;
+    this.setFont(ctx, (lvl ? 10.6 : 11.8) * u, 'center');
     ctx.fillStyle = Math.abs(wInt) > 50 ? 'rgb(255, 185, 85)' : 'rgb(190, 232, 255)';
     ctx.fillText(wStr, bx + barW * 0.25, by + barH * 0.56);
 
@@ -999,32 +1298,57 @@ export class HudAndMenu {
     ctx.fillStyle = cssArgb(175, 6, 6, 18);
     ctx.fillRect(0, 0, this.viewW, this.viewH);
 
-    const cw = Math.min(this.viewW * 0.86, 640 * u);
-    const ch = Math.min(this.viewH * 0.84, 340 * u);
+    const cw = Math.min(this.viewW * 0.88, 650 * u);
+    const ch = Math.min(this.viewH * 0.86, 350 * u);
     const cl = (this.viewW - cw) * 0.5;
     const ct = (this.viewH - ch) * 0.5;
+
+    const isCampaign = this.engine.mode === GameMode.CAMPAIGN && this.engine.campaignResult !== null;
+    const res = this.engine.campaignResult;
 
     drawRoundRectPath(ctx, cl, ct, cw, ch, 18 * u);
     ctx.fillStyle = cssArgb(244, 24, 18, 44);
     ctx.fill();
-    ctx.strokeStyle = 'rgb(255, 218, 82)';
+    ctx.strokeStyle =
+      isCampaign && res && !res.won ? 'rgb(255, 102, 92)' : 'rgb(255, 218, 82)';
     ctx.lineWidth = 2.4 * u;
     ctx.stroke();
 
-    const winText = this.engine.winner
-      ? `ZWYCIĘSTWO: ${this.engine.winner.name}!`
-      : 'REMIS — WSZYSCY ZNISZCZENI!';
-    this.setFont(ctx, 23 * u, 'center');
-    ctx.fillStyle = this.engine.winner ? cssColor(this.engine.winner.colorTrim) : 'rgb(255, 220, 92)';
-    ctx.fillText(winText, this.viewW * 0.5, ct + 38 * u);
+    if (isCampaign && res) {
+      if (res.won) {
+        this.setFont(ctx, 22 * u, 'center');
+        ctx.fillStyle = 'rgb(255, 224, 88)';
+        ctx.fillText(`MISJA ${res.levelId} UKOŃCZONA!`, this.viewW * 0.5, ct + 34 * u);
+        this.setFont(ctx, 20 * u, 'center');
+        ctx.fillStyle = 'rgb(255, 212, 68)';
+        ctx.fillText(
+          '★'.repeat(res.stars) + '☆'.repeat(3 - res.stars),
+          this.viewW * 0.5,
+          ct + 58 * u
+        );
+      } else {
+        this.setFont(ctx, 22 * u, 'center');
+        ctx.fillStyle = 'rgb(255, 118, 102)';
+        ctx.fillText(`PORAŻKA — MISJA ${res.levelId}`, this.viewW * 0.5, ct + 34 * u);
+        this.setFont(ctx, 13 * u, 'center');
+        ctx.fillStyle = 'rgb(240, 198, 198)';
+        ctx.fillText(res.reason ?? 'Spróbuj ponownie!', this.viewW * 0.5, ct + 56 * u);
+      }
+    } else {
+      const winText = this.engine.winner
+        ? `ZWYCIĘSTWO: ${this.engine.winner.name}!`
+        : 'REMIS — WSZYSCY ZNISZCZENI!';
+      this.setFont(ctx, 23 * u, 'center');
+      ctx.fillStyle = this.engine.winner ? cssColor(this.engine.winner.colorTrim) : 'rgb(255, 220, 92)';
+      ctx.fillText(winText, this.viewW * 0.5, ct + 38 * u);
+    }
 
     const ordered = [...this.engine.tanks].sort(
       (a, b) => (b.alive ? 10000 : 0) + b.score - ((a.alive ? 10000 : 0) + a.score)
     );
-    const bw = cw * 0.36;
-    const bh = 44 * u;
+    const bh = 42 * u;
     const btnY = ct + ch - bh - 14 * u;
-    const hdrY = ct + 66 * u;
+    const hdrY = isCampaign ? ct + 82 * u : ct + 66 * u;
     const maxTableH = btnY - hdrY - 14 * u;
     const rh = Math.min(30 * u, maxTableH / Math.max(1, ordered.length));
 
@@ -1051,10 +1375,39 @@ export class HudAndMenu {
       ctx.fillText(`${tk.score}`, cl + cw * 0.85, ry);
     }
 
-    setRect(this.rectRematch, this.viewW * 0.5 - bw - 10 * u, btnY, this.viewW * 0.5 - 10 * u, btnY + bh);
-    setRect(this.rectBackMenu, this.viewW * 0.5 + 10 * u, btnY, this.viewW * 0.5 + bw + 10 * u, btnY + bh);
-    this.drawActionBtn(ctx, this.rectRematch, 'REWANŻ', true, 'rgb(232, 118, 32)', 16 * u);
-    this.drawActionBtn(ctx, this.rectBackMenu, 'MENU', true, 'rgb(68, 72, 112)', 16 * u);
+    if (isCampaign && res) {
+      const hasNext = res.won && res.levelId < 50;
+      if (hasNext) {
+        const gap = 12 * u;
+        const bw = (cw - 48 * u - gap * 2) / 3;
+        const x1 = cl + 24 * u;
+        setRect(this.rectNextLevel, x1, btnY, x1 + bw, btnY + bh);
+        setRect(this.rectRematch, x1 + bw + gap, btnY, x1 + bw * 2 + gap, btnY + bh);
+        setRect(
+          this.rectVictoryCampaign,
+          x1 + (bw + gap) * 2,
+          btnY,
+          x1 + bw * 3 + gap * 2,
+          btnY + bh
+        );
+        this.drawActionBtn(ctx, this.rectNextLevel, 'NASTĘPNY', true, 'rgb(232, 118, 32)', 15 * u);
+        this.drawActionBtn(ctx, this.rectRematch, 'POWTÓRZ', true, 'rgb(58, 108, 152)', 15 * u);
+        this.drawActionBtn(ctx, this.rectVictoryCampaign, 'KAMPANIA', true, 'rgb(68, 72, 112)', 15 * u);
+      } else {
+        const bw = cw * 0.36;
+        setRect(this.rectNextLevel, -100, -100, -100, -100);
+        setRect(this.rectRematch, this.viewW * 0.5 - bw - 10 * u, btnY, this.viewW * 0.5 - 10 * u, btnY + bh);
+        setRect(this.rectVictoryCampaign, this.viewW * 0.5 + 10 * u, btnY, this.viewW * 0.5 + bw + 10 * u, btnY + bh);
+        this.drawActionBtn(ctx, this.rectRematch, 'POWTÓRZ', true, 'rgb(232, 118, 32)', 16 * u);
+        this.drawActionBtn(ctx, this.rectVictoryCampaign, 'KAMPANIA', true, 'rgb(68, 72, 112)', 16 * u);
+      }
+    } else {
+      const bw = cw * 0.36;
+      setRect(this.rectRematch, this.viewW * 0.5 - bw - 10 * u, btnY, this.viewW * 0.5 - 10 * u, btnY + bh);
+      setRect(this.rectBackMenu, this.viewW * 0.5 + 10 * u, btnY, this.viewW * 0.5 + bw + 10 * u, btnY + bh);
+      this.drawActionBtn(ctx, this.rectRematch, 'REWANŻ', true, 'rgb(232, 118, 32)', 16 * u);
+      this.drawActionBtn(ctx, this.rectBackMenu, 'MENU', true, 'rgb(68, 72, 112)', 16 * u);
+    }
   }
 
   private hitWithPad(r: Rect, x: number, y: number, pad: number): boolean {
@@ -1072,6 +1425,65 @@ export class HudAndMenu {
     this.activePointers.set(pointerId, { x, y });
 
     if (this.engine.screen === AppScreen.MENU) {
+      if (rectContains(this.rectTabFree, x, y)) {
+        if (this.menuTab !== 'FREE_PLAY') {
+          this.menuTab = 'FREE_PLAY';
+          this.engine.sound.playClick();
+        }
+        return;
+      }
+      if (rectContains(this.rectTabCampaign, x, y)) {
+        if (this.menuTab !== 'CAMPAIGN') {
+          this.menuTab = 'CAMPAIGN';
+          const unlocked = clamp(this.engine.campaignProgress.unlockedLevel, 1, 50);
+          this.selectedLevelId = clamp(this.selectedLevelId, 1, 50);
+          if (this.selectedLevelId === 1 && unlocked > 1 && this.engine.campaignProgress.completed[1]) {
+            this.selectedLevelId = unlocked;
+          }
+          this.selectedAct = getCampaignLevel(this.selectedLevelId).act;
+          this.engine.sound.playClick();
+        }
+        return;
+      }
+
+      if (this.menuTab === 'CAMPAIGN') {
+        for (const tab of this.actTabRects) {
+          if (rectContains(tab.rect, x, y)) {
+            this.selectedAct = tab.act;
+            const startId = (tab.act - 1) * 10 + 1;
+            const unlocked = this.engine.campaignProgress.unlockedLevel;
+            if (unlocked >= startId && unlocked < startId + 10) {
+              this.selectedLevelId = unlocked;
+            } else {
+              this.selectedLevelId = startId;
+            }
+            this.engine.sound.playClick();
+            return;
+          }
+        }
+        for (const card of this.levelCardRects) {
+          if (rectContains(card.rect, x, y)) {
+            const isUnlocked = card.id <= this.engine.campaignProgress.unlockedLevel;
+            if (this.selectedLevelId === card.id && isUnlocked) {
+              this.engine.sound.playClick();
+              this.engine.startCampaignLevel(card.id);
+              return;
+            }
+            this.selectedLevelId = card.id;
+            this.engine.sound.playClick();
+            return;
+          }
+        }
+        if (rectContains(this.rectStartCampaign, x, y)) {
+          if (this.selectedLevelId <= this.engine.campaignProgress.unlockedLevel) {
+            this.engine.sound.playClick();
+            this.engine.startCampaignLevel(this.selectedLevelId);
+          }
+          return;
+        }
+        return;
+      }
+
       if (rectContains(this.rectStartBattle, x, y)) {
         this.engine.sound.playClick();
         this.engine.startNewMatch();
@@ -1087,6 +1499,30 @@ export class HudAndMenu {
     }
 
     if (this.engine.screen === AppScreen.VICTORY) {
+      if (this.engine.mode === GameMode.CAMPAIGN && this.engine.campaignResult) {
+        const res = this.engine.campaignResult;
+        if (res.won && res.levelId < 50 && rectContains(this.rectNextLevel, x, y)) {
+          this.engine.sound.playClick();
+          this.engine.startCampaignLevel(res.levelId + 1);
+          return;
+        }
+        if (rectContains(this.rectRematch, x, y)) {
+          this.engine.sound.playClick();
+          this.engine.startCampaignLevel(res.levelId);
+          return;
+        }
+        if (rectContains(this.rectVictoryCampaign, x, y)) {
+          this.engine.sound.playClick();
+          this.menuTab = 'CAMPAIGN';
+          const focusId = res.won ? Math.min(50, res.levelId + 1) : res.levelId;
+          this.selectedLevelId = focusId;
+          this.selectedAct = getCampaignLevel(focusId).act;
+          this.engine.startDemoBackground();
+          return;
+        }
+        return;
+      }
+
       if (rectContains(this.rectRematch, x, y)) {
         this.engine.sound.playClick();
         this.engine.startNewMatch();

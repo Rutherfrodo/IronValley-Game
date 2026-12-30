@@ -1,0 +1,12 @@
+{
+  "appId": "pl.ironvolley.tanks",
+  "appName": "Iron Volley",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#0a0816",
+    "allowMixedContent": false
+  }
+}
