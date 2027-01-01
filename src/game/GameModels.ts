@@ -419,6 +419,16 @@ export interface Crate {
   alive: boolean;
 }
 
+export type ParticleShape =
+  | 'circle'
+  | 'spark'
+  | 'shard'
+  | 'ring'
+  | 'bubble'
+  | 'smoke'
+  | 'star'
+  | 'debris';
+
 export interface Projectile {
   ownerId: number;
   weapon: WeaponId;
@@ -439,6 +449,8 @@ export interface Projectile {
   generation: number;
   radius: number;
   trail: Point2D[];
+  spinAngle?: number;
+  targetTankId?: number;
 }
 
 export interface Particle {
@@ -454,6 +466,23 @@ export interface Particle {
   fadeOut: boolean;
   isGlow: boolean;
   isSmoke: boolean;
+  shape?: ParticleShape;
+  rotation?: number;
+  spin?: number;
+  drag?: number;
+}
+
+export interface ExplosionEffect {
+  weapon: WeaponId;
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  colorA: RGBA;
+  colorB: RGBA;
+  seed: number;
+  isSub: boolean;
 }
 
 export interface Shockwave {

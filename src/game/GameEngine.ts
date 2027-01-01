@@ -18,6 +18,7 @@ import {
   CRATE_STYLES,
   CrateType,
   createDefaultConfig,
+  ExplosionEffect,
   FirePool,
   FloatingText,
   GameConfig,
@@ -27,6 +28,7 @@ import {
   LightningArc,
   MuzzleBlast,
   Particle,
+  ParticleShape,
   Point2D,
   Projectile,
   Shockwave,
@@ -83,7 +85,10 @@ export class GameEngine {
   blackHoles: BlackHoleEffect[] = [];
   firePools: FirePool[] = [];
   muzzleBlasts: MuzzleBlast[] = [];
+  explosions: ExplosionEffect[] = [];
   floatingTexts: FloatingText[] = [];
+  flashAlpha = 0;
+  flashColor: RGBA = rgb(255, 255, 255);
 
   currentTankIndex = 0;
   roundNumber = 1;
@@ -162,6 +167,8 @@ export class GameEngine {
     this.firePools = [];
     this.floatingTexts = [];
     this.muzzleBlasts = [];
+    this.explosions = [];
+    this.flashAlpha = 0;
     this.winner = null;
     this.activeCampaignLevel = null;
     this.campaignResult = null;
@@ -218,6 +225,8 @@ export class GameEngine {
     this.firePools = [];
     this.floatingTexts = [];
     this.muzzleBlasts = [];
+    this.explosions = [];
+    this.flashAlpha = 0;
     this.victorySoundPlayed = false;
 
     const humans = clamp(this.config.humanPlayers, 0, 4);
@@ -289,6 +298,8 @@ export class GameEngine {
     this.firePools = [];
     this.floatingTexts = [];
     this.muzzleBlasts = [];
+    this.explosions = [];
+    this.flashAlpha = 0;
     this.victorySoundPlayed = false;
 
     const total = 1 + level.botCount;
@@ -677,6 +688,8 @@ export class GameEngine {
       generation,
       radius: r,
       trail: [],
+      spinAngle: 0,
+      targetTankId: undefined,
     };
     this.projectiles.push(p);
     return p;
@@ -859,40 +872,50 @@ export class GameEngine {
         continue;
       }
 
+      // Spin visual update for distinct silhouettes
+      p.spinAngle = (p.spinAngle ?? 0) + dt * (p.weapon === WeaponId.ARC_BOOMERANG ? 16 : p.weapon === WeaponId.GROUND_DRILLER ? 22 : 9);
+
       // Special flight behaviors
-      if (p.weapon === WeaponId.CLUSTER_BOMB && !p.isSub && !p.splitDone && p.vy > 10 && p.age > 0.35) {
+      if (p.weapon === WeaponId.CLUSTER_BOMB && !p.isSub && !p.splitDone && p.vy > -10 && p.age > 0.30) {
         p.splitDone = true;
         this.sound.playSplit();
         for (let i = -2; i <= 2; i++) {
-          spawned.push(this.makeSub(p.ownerId, p.weapon, p.x, p.y, p.vx + i * 52, p.vy - 35, 4));
+          spawned.push(this.makeSub(p.ownerId, p.weapon, p.x, p.y, p.vx + i * 54, p.vy - 38, 4.2));
         }
-        this.spawnBurst(p.x, p.y, 12, def.colorPrimary, 110);
+        this.addExplosionFx(WeaponId.CLUSTER_BOMB, p.x, p.y, 38, 0.38, def.colorPrimary, def.colorSecondary, true);
+        this.spawnShapedBurst(p.x, p.y, 12, def.colorPrimary, 125, 'spark', 2.6, 4.2, 0.22, 0.42, 0.3, 0.94);
+        this.spawnSmokePlume(p.x, p.y, 5, argb(150, 210, 185, 165), 10, 28, 5, 9);
         p.alive = false;
         continue;
       }
-      if (p.weapon === WeaponId.CARPET_STRIKE && !p.isSub && p.vy > -60 && p.generation < 6) {
+      if (p.weapon === WeaponId.CARPET_STRIKE && !p.isSub && p.vy > -95 && p.age > 0.25 && p.generation < 6) {
         p.subTimer += dt;
-        if (p.subTimer >= 0.16) {
+        if (p.subTimer >= 0.15) {
           p.subTimer = 0;
           p.generation++;
-          spawned.push(this.makeSub(p.ownerId, p.weapon, p.x, p.y + 4, p.vx * 0.25, 40, 4));
+          spawned.push(
+            this.makeSub(p.ownerId, p.weapon, p.x, p.y + 5, p.vx * 0.34, Math.max(60, p.vy * 0.4 + 45), 4.2)
+          );
           this.sound.playSplit();
+          this.spawnSmokePlume(p.x, p.y + 4, 2, argb(140, 180, 180, 188), 4, 14, 4, 7);
+          this.spawnShapedBurst(p.x, p.y + 4, 4, def.colorPrimary, 65, 'spark', 2, 3.2, 0.14, 0.24, 0.2, 0.95);
         }
       }
-      if (p.weapon === WeaponId.SHRAPNEL_RAIN && !p.isSub && !p.splitDone && p.vy > 30 && p.age > 0.3) {
+      if (p.weapon === WeaponId.SHRAPNEL_RAIN && !p.isSub && !p.splitDone && p.vy > 18 && p.age > 0.28) {
         p.splitDone = true;
         this.sound.playSplit();
         for (let i = 0; i < 9; i++) {
-          const ox = (i - 4) * 32;
+          const ox = (i - 4) * 34;
           spawned.push(
-            this.makeSub(p.ownerId, p.weapon, p.x, p.y, p.vx * 0.3 + ox, 180 + Math.random() * 90, 3.2)
+            this.makeSub(p.ownerId, p.weapon, p.x, p.y, p.vx * 0.32 + ox, 195 + Math.random() * 95, 3.4)
           );
         }
-        this.spawnBurst(p.x, p.y, 14, def.colorPrimary, 140);
+        this.addExplosionFx(WeaponId.SHRAPNEL_RAIN, p.x, p.y, 44, 0.32, def.colorPrimary, def.colorSecondary, true);
+        this.spawnShapedBurst(p.x, p.y, 14, def.colorPrimary, 170, 'spark', 2.4, 4, 0.18, 0.34, 0.3, 0.92);
         p.alive = false;
         continue;
       }
-      if (p.weapon === WeaponId.CHAOS_FIREWORK && !p.isSub && !p.splitDone && p.vy > 15 && p.age > 0.35) {
+      if (p.weapon === WeaponId.CHAOS_FIREWORK && !p.isSub && !p.splitDone && p.vy > 8 && p.age > 0.32) {
         p.splitDone = true;
         this.sound.playBoomSmall();
         const rainbow = [
@@ -900,39 +923,49 @@ export class GameEngine {
           rgb(80, 255, 220),
           rgb(255, 230, 80),
           rgb(160, 110, 255),
+          rgb(255, 130, 62),
         ];
+        this.addExplosionFx(WeaponId.CHAOS_FIREWORK, p.x, p.y, 68, 0.65, def.colorPrimary, def.colorSecondary, true);
         for (let i = 0; i < 8; i++) {
-          const a = ((i * 45 + Math.random() * 18) * Math.PI) / 180;
-          const sp = 140 + Math.random() * 90;
+          const a = ((i * 45 + Math.random() * 14) * Math.PI) / 180;
+          const sp = 148 + Math.random() * 88;
           spawned.push(
-            this.makeSub(p.ownerId, p.weapon, p.x, p.y, Math.cos(a) * sp, Math.sin(a) * sp - 40, 4)
+            this.makeSub(p.ownerId, p.weapon, p.x, p.y, Math.cos(a) * sp, Math.sin(a) * sp - 42, 4.1, i)
           );
+          const col = rainbow[i % rainbow.length];
           this.particles.push({
             x: p.x,
             y: p.y,
-            vx: Math.cos(a) * sp * 0.6,
-            vy: Math.sin(a) * sp * 0.6,
-            life: 0.55,
-            maxLife: 0.55,
+            vx: Math.cos(a) * sp * 0.72,
+            vy: Math.sin(a) * sp * 0.72,
+            life: 0.62,
+            maxLife: 0.62,
             size: 6,
-            color: rainbow[i % rainbow.length],
-            gravityScale: 0.2,
+            color: col,
+            gravityScale: 0.18,
             fadeOut: true,
             isGlow: true,
             isSmoke: false,
+            shape: 'star',
+            rotation: Math.random() * 6.28,
+            spin: (Math.random() - 0.5) * 10,
+            drag: 0.96,
           });
         }
         p.alive = false;
         continue;
       }
-      if (p.weapon === WeaponId.ARC_BOOMERANG && p.age > 0.72) {
-        if (!p.splitDone && p.age > 0.75) {
+      if (p.weapon === WeaponId.ARC_BOOMERANG && p.age > 0.66) {
+        if (!p.splitDone && p.age > 0.68) {
           p.splitDone = true;
           p.generation = p.vx >= 0 ? -1 : 1;
+          this.spawnShapedBurst(p.x, p.y, 10, def.colorPrimary, 110, 'spark', 2.2, 3.8, 0.2, 0.35, 0.05, 0.93);
         }
-        p.vx += (p.generation < 0 ? -460 : 460) * dt;
+        p.vx += (p.generation < 0 ? -485 : 485) * dt;
+        // Gentle aerodynamic lift so boomerang curves back over ridges
+        if (p.vy > 40) p.vy -= 145 * dt;
       }
-      if (p.weapon === WeaponId.HOMING_MISSILE && p.age > 0.42) {
+      if (p.weapon === WeaponId.HOMING_MISSILE && p.age > 0.34) {
         let bestTarget: Tank | null = null;
         let bestD = Number.MAX_VALUE;
         for (const t of this.tanks) {
@@ -943,26 +976,49 @@ export class GameEngine {
             bestTarget = t;
           }
         }
-        if (bestTarget && bestD < 380) {
-          const speed = Math.max(260, Math.hypot(p.vx, p.vy));
+        if (bestTarget && bestD < 540) {
+          p.targetTankId = bestTarget.id;
+          const speed = Math.max(280, Math.hypot(p.vx, p.vy));
           const dirX = (bestTarget.x - p.x) / Math.max(1, bestD);
           const dirY = (bestTarget.y - 12 - p.y) / Math.max(1, bestD);
-          p.vx += (dirX * speed - p.vx) * Math.min(1, dt * 4.5);
-          p.vy += (dirY * speed - p.vy) * Math.min(1, dt * 4.5);
+          p.vx += (dirX * speed - p.vx) * Math.min(1, dt * 5.8);
+          p.vy += (dirY * speed - p.vy) * Math.min(1, dt * 5.8);
+        } else {
+          p.targetTankId = undefined;
         }
       }
 
       // Rolling iron ball along terrain
       if (p.rolling) {
         p.subTimer += dt;
+        const prevRollX = p.x;
         const surfY = this.terrain.findSurfaceY(p.x, Math.max(0, p.y - 14));
         const slope = this.terrain.getSlopeAngle(p.x, surfY);
-        p.vx += Math.sin(slope) * 420 * dt;
-        p.vx *= 1 - 0.5 * dt;
-        p.x += p.vx * dt;
-        p.y = this.terrain.findSurfaceY(p.x, Math.max(0, p.y - 18)) - 5;
-        const hitTank = this.findHitTank(p, 16);
-        if (hitTank || p.subTimer > 4.2 || (Math.abs(p.vx) < 18 && p.subTimer > 0.9)) {
+        p.vx += Math.sin(slope) * 440 * dt;
+        p.vx *= 1 - 0.45 * dt;
+        p.x = clamp(p.x + p.vx * dt, 6, this.terrain.width - 6);
+        p.y = this.terrain.findSurfaceY(p.x, Math.max(0, p.y - 20)) - 5;
+        p.spinAngle = (p.spinAngle ?? 0) + (p.vx * dt) / Math.max(2, p.radius);
+        if (Math.random() < 0.65 && Math.abs(p.vx) > 25) {
+          this.particles.push({
+            x: p.x,
+            y: p.y + 4,
+            vx: -p.vx * 0.25 + (Math.random() - 0.5) * 38,
+            vy: -30 - Math.random() * 45,
+            life: 0.26,
+            maxLife: 0.26,
+            size: 2.2 + Math.random() * 1.8,
+            color: Math.random() < 0.5 ? rgb(255, 220, 120) : this.activeBiome.dirtMain,
+            gravityScale: 0.9,
+            fadeOut: true,
+            isGlow: true,
+            isSmoke: false,
+            shape: 'spark',
+          });
+        }
+        const hitWall = p.subTimer > 0.35 && Math.abs(p.x - prevRollX) < 0.22;
+        const hitTank = this.findHitTank(p, 17);
+        if (hitTank || hitWall || p.subTimer > 4.2 || (Math.abs(p.vx) < 18 && p.subTimer > 0.85)) {
           this.detonateProjectile(p, spawned, hitTank);
           p.alive = false;
           continue;
@@ -974,29 +1030,34 @@ export class GameEngine {
       // Driller digging through terrain
       if (p.drilling) {
         const spd = Math.max(120, Math.hypot(p.vx, p.vy));
-        const step = spd * 0.42 * dt;
+        const step = spd * 0.44 * dt;
         p.x += (p.vx / spd) * step;
         p.y += (p.vy / spd) * step;
         p.drillDistance += step;
-        this.terrain.carveCircle(p.x, p.y, 11, argb(140, 28, 18, 10));
-        if (Math.random() < 0.7) {
+        this.shakeMag = Math.max(this.shakeMag, 2.2);
+        this.terrain.carveCircle(p.x, p.y, 11, argb(145, 28, 18, 10));
+        if (Math.random() < 0.85) {
+          const isSpark = Math.random() < 0.45;
           this.particles.push({
             x: p.x,
             y: p.y,
-            vx: (Math.random() - 0.5) * 90,
-            vy: -60 - Math.random() * 70,
-            life: 0.4,
-            maxLife: 0.4,
-            size: 4,
-            color: this.activeBiome.dirtMain,
-            gravityScale: 1,
+            vx: -(p.vx / spd) * (40 + Math.random() * 65) + (Math.random() - 0.5) * 90,
+            vy: -55 - Math.random() * 85,
+            life: isSpark ? 0.24 : 0.44,
+            maxLife: isSpark ? 0.24 : 0.44,
+            size: isSpark ? 2.8 : 4.2,
+            color: isSpark ? rgb(255, 212, 82) : this.activeBiome.dirtMain,
+            gravityScale: isSpark ? 0.6 : 1.05,
             fadeOut: true,
-            isGlow: false,
+            isGlow: isSpark,
             isSmoke: false,
+            shape: isSpark ? 'spark' : 'debris',
+            rotation: Math.random() * 6.28,
+            spin: (Math.random() - 0.5) * 12,
           });
         }
         const hitTank = this.findHitTank(p, 20);
-        if (p.drillDistance > 92 || hitTank || p.y > this.terrain.height - 16) {
+        if (p.drillDistance > 98 || hitTank || p.y > this.terrain.height - 16) {
           this.detonateProjectile(p, spawned, hitTank);
           p.alive = false;
           continue;
@@ -1039,12 +1100,15 @@ export class GameEngine {
           if (p.weapon === WeaponId.GROUND_DRILLER && !p.drilling) {
             p.drilling = true;
             this.sound.playBounce();
+            this.spawnShapedBurst(tx, ty, 10, def.colorPrimary, 110, 'spark', 2.4, 3.6, 0.2, 0.35, 0.5, 0.94);
             break;
           } else if (p.weapon === WeaponId.IRON_ROLLER && !p.rolling) {
             p.rolling = true;
             p.subTimer = 0;
-            p.vx = clamp(p.vx, -180, 180);
-            if (Math.abs(p.vx) < 40) p.vx = p.vx >= 0 ? 60 : -60;
+            p.vx = clamp(p.vx, -195, 195);
+            if (Math.abs(p.vx) < 42) p.vx = p.vx >= 0 ? 64 : -64;
+            this.sound.playBounce();
+            this.spawnShapedBurst(tx, ty, 8, rgb(255, 224, 145), 95, 'spark', 2, 3, 0.18, 0.3, 0.6, 0.95);
             break;
           } else if (
             (p.weapon === WeaponId.BOUNCY_BALL || p.weapon === WeaponId.FROG_HOPPER) &&
@@ -1056,13 +1120,15 @@ export class GameEngine {
             const dot = p.vx * nx + p.vy * ny;
             p.vx = (p.vx - 2 * dot * nx) * 0.78;
             p.vy = (p.vy - 2 * dot * ny) * 0.78;
-            p.x = tx + nx * 5;
-            p.y = ty + ny * 5;
+            p.x = tx + nx * 6;
+            p.y = ty + ny * 6;
             if (p.weapon === WeaponId.FROG_HOPPER) {
-              this.explodeAt(tx, ty, p.ownerId, 20, 40, 24, def.colorPrimary, def.colorSecondary, false);
+              this.addExplosionFx(WeaponId.FROG_HOPPER, tx, ty, 42, 0.42, def.colorPrimary, def.colorSecondary, true);
+              this.explodeAt(tx, ty, p.ownerId, 20, 40, 24, def.colorPrimary, def.colorSecondary, false, false);
             } else {
               this.terrain.carveCircle(tx, ty, 10);
-              this.spawnBurst(tx, ty, 6, def.colorPrimary, 80);
+              this.addExplosionFx(WeaponId.BOUNCY_BALL, tx, ty, 28, 0.28, def.colorPrimary, def.colorSecondary, true);
+              this.spawnShapedBurst(tx, ty, 8, def.colorPrimary, 95, 'circle', 2.4, 4, 0.22, 0.36, 0.25, 0.94);
             }
             break;
           } else {
@@ -1076,22 +1142,7 @@ export class GameEngine {
       if (!collided && p.alive) {
         p.trail.push({ x: p.x, y: p.y });
         if (p.trail.length > 26) p.trail.shift();
-        if (Math.random() < 0.65) {
-          this.particles.push({
-            x: p.x,
-            y: p.y,
-            vx: (Math.random() - 0.5) * 18,
-            vy: (Math.random() - 0.5) * 18,
-            life: 0.28,
-            maxLife: 0.28,
-            size: p.weapon === WeaponId.MINI_NUKE ? 4.5 : 3,
-            color: def.colorPrimary,
-            gravityScale: 0.02,
-            fadeOut: true,
-            isGlow: true,
-            isSmoke: false,
-          });
-        }
+        this.emitProjectileTrailParticle(p, def);
         nextList.push(p);
       } else {
         p.alive = false;
@@ -1165,60 +1216,89 @@ export class GameEngine {
       case WeaponId.TELEPORTER: {
         const shooter = this.tanks.find((t) => t.id === p.ownerId && t.alive);
         if (shooter) {
-          this.spawnBurst(shooter.x, shooter.y - 12, 24, def.colorPrimary, 160);
+          const oldX = shooter.x;
+          const oldY = shooter.y;
+          this.addExplosionFx(WeaponId.TELEPORTER, oldX, oldY - 12, 46, 0.52, def.colorPrimary, def.colorSecondary, true);
+          this.spawnShapedBurst(oldX, oldY - 12, 20, def.colorPrimary, 145, 'spark', 2.4, 4, 0.25, 0.45, -0.1, 0.94);
+
           shooter.x = clamp(x, 28, this.terrain.width - 28);
           shooter.y = this.terrain.findSurfaceY(shooter.x, Math.max(0, y - 36)) - 2;
           shooter.falling = false;
           shooter.vy = 0;
+
+          this.addExplosionFx(WeaponId.TELEPORTER, shooter.x, shooter.y - 12, 58, 0.62, def.colorPrimary, def.colorSecondary, false);
+          this.beams.push({
+            x: shooter.x,
+            topY: Math.max(0, shooter.y - 190),
+            bottomY: shooter.y + 8,
+            life: 0.34,
+            maxLife: 0.34,
+            width: 24,
+            color: def.colorPrimary,
+          });
           this.shockwaves.push({
             x: shooter.x,
             y: shooter.y - 10,
             radius: 8,
-            maxRadius: 70,
+            maxRadius: 72,
             life: 0.48,
             maxLife: 0.48,
             color: def.colorPrimary,
-            strokeWidth: 6,
+            strokeWidth: 5,
           });
-          this.spawnBurst(shooter.x, shooter.y - 12, 28, def.colorSecondary, 180);
+          this.spawnShapedBurst(shooter.x, shooter.y - 12, 24, def.colorSecondary, 165, 'star', 3, 5, 0.32, 0.58, -0.12, 0.94);
           this.floatingTexts.push({
             x: shooter.x,
-            y: shooter.y - 40,
+            y: shooter.y - 42,
             text: 'SKOK!',
             color: def.colorPrimary,
             life: 1.2,
             maxLife: 1.35,
             scale: 1,
           });
+          this.triggerFlash(def.colorPrimary, 0.14);
           this.sound.playTeleport();
         }
         break;
       }
       case WeaponId.DIRT_BUILDER: {
         this.terrain.addDirtCircle(x, y, def.craterRadius);
+        // Safely lift any tank inside the newly formed mound
+        for (const tk of this.tanks) {
+          if (!tk.alive) continue;
+          if (Math.hypot(tk.x - x, tk.y - y) <= def.craterRadius + 18) {
+            tk.y = this.terrain.findSurfaceY(tk.x, Math.max(0, y - def.craterRadius - 42)) - 2;
+            tk.falling = false;
+            tk.vy = 0;
+          }
+        }
+        this.addExplosionFx(WeaponId.DIRT_BUILDER, x, y, def.craterRadius * 1.15, 0.58, def.colorPrimary, def.colorSecondary, false);
         this.shockwaves.push({
           x,
           y,
           radius: 8,
-          maxRadius: def.craterRadius * 1.2,
-          life: 0.42,
-          maxLife: 0.42,
+          maxRadius: def.craterRadius * 1.25,
+          life: 0.44,
+          maxLife: 0.44,
           color: def.colorPrimary,
           strokeWidth: 5,
         });
-        this.spawnBurst(x, y - 10, 18, def.colorPrimary, 120);
+        this.spawnShapedBurst(x, y - 10, 22, def.colorSecondary, 150, 'debris', 3, 6, 0.45, 0.85, 0.95, 0.98);
+        this.spawnShapedBurst(x, y - 14, 14, def.colorPrimary, 120, 'debris', 2.5, 4.8, 0.35, 0.68, 0.72, 0.97);
         this.sound.playBounce();
         break;
       }
       case WeaponId.RUSSIAN_DOLL: {
-        this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, false);
+        this.addExplosionFx(WeaponId.RUSSIAN_DOLL, x, y, def.blastRadius * 1.15, 0.54, def.colorPrimary, def.colorSecondary, p.isSub);
+        this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, false, false);
+        this.spawnShapedBurst(x, y, 12, def.colorPrimary, 140, 'star', 2.8, 4.8, 0.25, 0.5, 0.15, 0.94);
         if (p.generation < 2) {
           const count = p.generation === 0 ? 3 : 2;
           this.sound.playSplit();
           for (let i = 0; i < count; i++) {
-            const vx = (i - (count - 1) * 0.5) * 95 + (Math.random() - 0.5) * 28;
-            const vy = -(185 + Math.random() * 75);
-            spawned.push(this.makeSub(p.ownerId, p.weapon, x, y - 8, vx, vy, 4, p.generation + 1));
+            const vx = (i - (count - 1) * 0.5) * 98 + (Math.random() - 0.5) * 28;
+            const vy = -(190 + Math.random() * 75);
+            spawned.push(this.makeSub(p.ownerId, p.weapon, x, y - 8, vx, vy, 4.2, p.generation + 1));
           }
         }
         break;
@@ -1229,43 +1309,84 @@ export class GameEngine {
           x,
           topY: 0,
           bottomY: this.terrain.height,
-          life: 0.9,
-          maxLife: 0.9,
-          width: 52,
+          life: 1.0,
+          maxLife: 1.0,
+          width: 58,
           color: def.colorPrimary,
         });
+        this.addExplosionFx(WeaponId.ORBITAL_LASER, x, y, def.blastRadius * 1.3, 0.85, def.colorPrimary, def.colorSecondary, false);
         this.terrain.carveVerticalBeam(x, def.craterRadius);
-        this.shakeMag = Math.max(this.shakeMag, 16);
+        this.shakeMag = Math.max(this.shakeMag, 18);
+        this.triggerFlash(def.colorPrimary, 0.28);
         for (const t of this.tanks) {
           if (!t.alive) continue;
           if (Math.abs(t.x - x) <= def.blastRadius) {
-            const ratio = 1 - (Math.abs(t.x - x) / def.blastRadius) * 0.55;
+            const ratio = 1 - (Math.abs(t.x - x) / def.blastRadius) * 0.52;
             this.damageTank(t, Math.trunc(def.damage * ratio), p.ownerId);
           }
         }
-        this.spawnBurst(x, y, 36, def.colorPrimary, 260);
+        this.spawnShapedBurst(x, y, 30, def.colorPrimary, 260, 'spark', 2.8, 5, 0.35, 0.65, 0.08, 0.94);
+        this.spawnShapedBurst(x, y, 16, rgb(255, 255, 255), 180, 'star', 2.5, 4.5, 0.25, 0.5, -0.05, 0.95);
+        for (let sy = 40; sy < this.terrain.height; sy += 56) {
+          this.particles.push({
+            x: x + (Math.random() - 0.5) * 32,
+            y: sy,
+            vx: (Math.random() - 0.5) * 75,
+            vy: -35 - Math.random() * 45,
+            life: 0.45 + Math.random() * 0.3,
+            maxLife: 0.75,
+            size: 3 + Math.random() * 2.5,
+            color: Math.random() < 0.5 ? def.colorPrimary : def.colorSecondary,
+            gravityScale: -0.1,
+            fadeOut: true,
+            isGlow: true,
+            isSmoke: false,
+            shape: 'spark',
+          });
+        }
         break;
       }
       case WeaponId.TESLA_LIGHTNING: {
         this.sound.playThunder();
+        this.addExplosionFx(WeaponId.TESLA_LIGHTNING, x, y, 76, 0.62, def.colorPrimary, def.colorSecondary, false);
         this.addLightningChain(x, y, p.ownerId, def);
-        this.terrain.carveCircle(x, y, def.craterRadius);
-        this.shakeMag = Math.max(this.shakeMag, 10);
+        this.terrain.carveCircle(x, y, def.craterRadius, argb(150, 18, 42, 78));
+        this.shakeMag = Math.max(this.shakeMag, 12);
+        this.triggerFlash(def.colorPrimary, 0.26);
         break;
       }
       case WeaponId.METEOR_SHOWER: {
-        this.explodeAt(x, y, p.ownerId, 20, 44, 26, def.colorPrimary, def.colorSecondary, false);
-        for (let i = 0; i < 4; i++) {
-          const mx = clamp(x - 160 + i * 95 + (Math.random() - 0.5) * 40, 30, this.terrain.width - 30);
-          const my = -40 - i * 110;
-          spawned.push(
-            this.makeSub(p.ownerId, WeaponId.HEAVY_SHELL, mx, my, 85 + (Math.random() - 0.5) * 35, 430, 7.5)
-          );
+        if (p.isSub) {
+          this.addExplosionFx(WeaponId.METEOR_SHOWER, x, y, def.blastRadius * 1.15, 0.62, def.colorPrimary, def.colorSecondary, true);
+          this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, true, false);
+          this.spawnSmokePlume(x, y - 6, 8, argb(175, 82, 62, 54), 18, 52, 8, 15);
+          this.spawnShapedBurst(x, y, 16, rgb(255, 198, 72), 210, 'spark', 2.8, 4.8, 0.28, 0.55, 0.5, 0.94);
+        } else {
+          this.addExplosionFx(WeaponId.METEOR_SHOWER, x, y, 52, 0.5, def.colorPrimary, def.colorSecondary, false);
+          this.explodeAt(x, y, p.ownerId, 18, 42, 24, def.colorPrimary, def.colorSecondary, false, false);
+          for (let i = 0; i < 4; i++) {
+            const offset = -135 + i * 90 + (Math.random() - 0.5) * 32;
+            const spawnX = clamp(x + offset - 95, 24, this.terrain.width - 24);
+            const spawnY = -45 - i * 115;
+            spawned.push(
+              this.makeSub(p.ownerId, WeaponId.METEOR_SHOWER, spawnX, spawnY, 92 + (Math.random() - 0.5) * 28, 420 + i * 18, 7.2)
+            );
+          }
+          this.floatingTexts.push({
+            x,
+            y: y - 48,
+            text: 'METEORY!',
+            color: def.colorPrimary,
+            life: 1.1,
+            maxLife: 1.1,
+            scale: 1.05,
+          });
         }
         break;
       }
       case WeaponId.BLACK_HOLE: {
         this.sound.playLaser();
+        this.addExplosionFx(WeaponId.BLACK_HOLE, x, y, 64, 0.55, def.colorPrimary, rgb(255, 255, 255), true);
         this.blackHoles.push({
           ownerId: p.ownerId,
           x,
@@ -1275,29 +1396,35 @@ export class GameEngine {
           carved: false,
         });
         this.shakeMag = Math.max(this.shakeMag, 12);
+        this.triggerFlash(def.colorPrimary, 0.22);
         break;
       }
       case WeaponId.ACID_GLOB: {
-        this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, false);
+        this.addExplosionFx(WeaponId.ACID_GLOB, x, y, def.blastRadius * 1.18, 0.62, def.colorPrimary, def.colorSecondary, p.isSub);
+        this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, false, false, argb(175, 42, 118, 22));
+        this.spawnShapedBurst(x, y - 4, p.isSub ? 9 : 16, def.colorPrimary, 115, 'bubble', 3.5, 7.5, 0.45, 0.9, -0.25, 0.96);
+        this.spawnShapedBurst(x, y, p.isSub ? 6 : 12, def.colorSecondary, 145, 'circle', 2.4, 4.5, 0.28, 0.52, 0.72, 0.97);
         if (!p.isSub) {
           this.sound.playSplit();
           for (let i = -2; i <= 2; i++) {
-            spawned.push(this.makeSub(p.ownerId, p.weapon, x, y - 6, i * 48, -110 - Math.random() * 70, 3.8));
+            spawned.push(this.makeSub(p.ownerId, p.weapon, x, y - 6, i * 52, -118 - Math.random() * 68, 4));
           }
         }
         break;
       }
       case WeaponId.NAPALM: {
-        this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, false);
+        this.addExplosionFx(WeaponId.NAPALM, x, y, def.blastRadius * 1.2, 0.65, def.colorPrimary, def.colorSecondary, false);
+        this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, false, false, argb(170, 56, 20, 8));
+        this.spawnSmokePlume(x, y - 6, 8, argb(165, 58, 34, 24), 22, 54, 9, 16);
         for (const dir of [-1, 1]) {
           for (let k = 0; k <= 2; k++) {
             this.firePools.push({
               ownerId: p.ownerId,
               x,
               y: y - 4,
-              vx: dir * (28 + k * 24),
-              life: 2.5,
-              maxLife: 2.6,
+              vx: dir * (30 + k * 26),
+              life: 2.15,
+              maxLife: 2.15,
               tickTimer: 0,
             });
           }
@@ -1307,17 +1434,20 @@ export class GameEngine {
       case WeaponId.CRYO_FREEZE: {
         this.sound.playFreeze();
         this.terrain.freezeCircle(x, y, def.blastRadius);
+        this.addExplosionFx(WeaponId.CRYO_FREEZE, x, y, def.blastRadius * 1.15, 0.78, def.colorPrimary, def.colorSecondary, false);
         this.shockwaves.push({
           x,
           y,
           radius: 6,
-          maxRadius: def.blastRadius * 1.15,
-          life: 0.55,
-          maxLife: 0.55,
+          maxRadius: def.blastRadius * 1.18,
+          life: 0.56,
+          maxLife: 0.56,
           color: def.colorPrimary,
-          strokeWidth: 7,
+          strokeWidth: 6,
         });
-        this.spawnBurst(x, y, 28, def.colorPrimary, 175);
+        this.spawnShapedBurst(x, y, 24, def.colorPrimary, 175, 'shard', 3.5, 7, 0.42, 0.78, 0.35, 0.94);
+        this.spawnSmokePlume(x, y - 4, 9, argb(135, 200, 242, 255), 26, 24, 9, 16);
+        this.triggerFlash(def.colorSecondary, 0.16);
         for (const t of this.tanks) {
           if (!t.alive) continue;
           const d = Math.hypot(t.x - x, t.y - 12 - y);
@@ -1329,18 +1459,38 @@ export class GameEngine {
         break;
       }
       case WeaponId.VOLCANO_MAKER: {
-        this.explodeAt(x, y, p.ownerId, 26, 48, 34, def.colorPrimary, def.colorSecondary, true);
-        for (let i = 0; i < 7; i++) {
-          const vx = (Math.random() * 2 - 1) * 210;
-          const vy = -(260 + Math.random() * 170);
-          spawned.push(this.makeSub(p.ownerId, WeaponId.STANDARD, x, y - 10, vx, vy, 4.5));
+        if (p.isSub) {
+          this.addExplosionFx(WeaponId.VOLCANO_MAKER, x, y, def.blastRadius * 1.15, 0.52, def.colorPrimary, def.colorSecondary, true);
+          this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, false, false, argb(175, 92, 28, 10));
+          this.spawnShapedBurst(x, y, 9, rgb(255, 168, 42), 145, 'spark', 2.4, 4, 0.25, 0.45, 0.75, 0.96);
+          if (Math.random() < 0.55) {
+            this.firePools.push({
+              ownerId: p.ownerId,
+              x,
+              y: y - 4,
+              vx: (Math.random() - 0.5) * 32,
+              life: 1.2,
+              maxLife: 1.2,
+              tickTimer: 0,
+            });
+          }
+        } else {
+          this.addExplosionFx(WeaponId.VOLCANO_MAKER, x, y, 78, 0.85, def.colorPrimary, def.colorSecondary, false);
+          this.explodeAt(x, y, p.ownerId, 26, 48, 34, def.colorPrimary, def.colorSecondary, true, false, argb(180, 112, 32, 10));
+          this.spawnSmokePlume(x, y - 10, 10, argb(175, 72, 42, 34), 22, 72, 9, 17);
+          for (let i = 0; i < 7; i++) {
+            const vx = (Math.random() * 2 - 1) * 215;
+            const vy = -(265 + Math.random() * 175);
+            spawned.push(this.makeSub(p.ownerId, WeaponId.VOLCANO_MAKER, x, y - 12, vx, vy, 5.2));
+          }
         }
         break;
       }
       case WeaponId.SEISMIC_QUAKE: {
         this.sound.playBoomBig();
         this.terrain.carveCircle(x, y, def.craterRadius);
-        this.shakeMag = Math.max(this.shakeMag, 19);
+        this.shakeMag = Math.max(this.shakeMag, 22);
+        this.addExplosionFx(WeaponId.SEISMIC_QUAKE, x, y, def.blastRadius, 0.86, def.colorPrimary, def.colorSecondary, false);
         this.shockwaves.push({
           x,
           y,
@@ -1349,7 +1499,7 @@ export class GameEngine {
           life: 0.72,
           maxLife: 0.72,
           color: def.colorPrimary,
-          strokeWidth: 10,
+          strokeWidth: 9,
         });
         this.shockwaves.push({
           x,
@@ -1359,96 +1509,123 @@ export class GameEngine {
           life: 0.52,
           maxLife: 0.52,
           color: def.colorSecondary,
-          strokeWidth: 6,
+          strokeWidth: 5,
         });
-        this.spawnBurst(x, y, 26, this.activeBiome.dirtMain, 220);
+        this.spawnShapedBurst(x, y, 28, this.activeBiome.dirtMain, 240, 'debris', 3.5, 7.5, 0.5, 0.95, 1.1, 0.98);
+        this.spawnSmokePlume(x, y - 4, 10, argb(150, 162, 136, 104), 38, 36, 10, 18);
         for (const t of this.tanks) {
           if (!t.alive) continue;
           const d = Math.hypot(t.x - x, t.y - y);
           if (d <= def.blastRadius) {
-            const factor = 1 - (d / def.blastRadius) * 0.6;
+            const factor = 1 - (d / def.blastRadius) * 0.58;
             this.damageTank(t, Math.trunc(def.damage * factor), p.ownerId);
-            t.vy -= 140 * factor;
+            t.vy -= 155 * factor;
+            t.x = clamp(t.x + (t.x >= x ? 1 : -1) * 14 * factor, 26, this.terrain.width - 26);
             t.falling = true;
           }
         }
         break;
       }
       case WeaponId.THERMOBARIC: {
-        this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, true);
+        this.addExplosionFx(WeaponId.THERMOBARIC, x, y, def.blastRadius * 1.15, 0.85, def.colorPrimary, def.colorSecondary, false);
+        this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, true, false);
         this.shockwaves.push({
           x,
           y,
           radius: 12,
-          maxRadius: def.blastRadius * 1.25,
-          life: 0.62,
-          maxLife: 0.62,
-          color: rgb(255, 220, 120),
+          maxRadius: def.blastRadius * 1.3,
+          life: 0.64,
+          maxLife: 0.64,
+          color: rgb(255, 224, 130),
           strokeWidth: 9,
         });
+        this.spawnShapedBurst(x, y, 22, rgb(255, 200, 82), 290, 'spark', 2.8, 5, 0.3, 0.58, 0.15, 0.92);
+        this.spawnSmokePlume(x, y - 10, 12, argb(175, 92, 48, 32), 34, 64, 11, 20);
+        this.triggerFlash(rgb(255, 198, 110), 0.28);
         for (const t of this.tanks) {
           if (!t.alive) continue;
           const d = Math.hypot(t.x - x, t.y - 12 - y);
           if (d <= def.blastRadius * 1.3) {
             const dir = t.x >= x ? 1 : -1;
-            t.x = clamp(t.x + dir * (40 * (1 - d / (def.blastRadius * 1.35))), 26, this.terrain.width - 26);
+            t.x = clamp(t.x + dir * (44 * (1 - d / (def.blastRadius * 1.35))), 26, this.terrain.width - 26);
             t.y = this.terrain.findSurfaceY(t.x, Math.max(0, t.y - 25));
           }
         }
         break;
       }
       case WeaponId.MINI_NUKE: {
-        this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, true);
+        this.addExplosionFx(WeaponId.MINI_NUKE, x, y, def.blastRadius * 1.25, 1.75, def.colorPrimary, def.colorSecondary, false);
+        this.explodeAt(x, y, p.ownerId, def.damage, def.blastRadius, def.craterRadius, def.colorPrimary, def.colorSecondary, true, false);
+        this.shakeMag = Math.max(this.shakeMag, 26);
+        this.triggerFlash(rgb(255, 250, 210), 0.55);
         this.shockwaves.push({
           x,
           y,
           radius: 14,
-          maxRadius: def.blastRadius * 1.45,
-          life: 0.85,
-          maxLife: 0.85,
+          maxRadius: def.blastRadius * 1.55,
+          life: 0.95,
+          maxLife: 0.95,
           color: rgb(255, 248, 175),
           strokeWidth: 14,
         });
-        for (let i = 0; i < 45; i++) {
+        this.spawnSmokePlume(x, y - 18, 18, argb(190, 96, 72, 62), 36, 98, 14, 24);
+        for (let i = 0; i < 42; i++) {
           this.particles.push({
-            x: x + (Math.random() - 0.5) * 28,
-            y: y - Math.random() * 45,
-            vx: (Math.random() - 0.5) * 65,
-            vy: -(90 + Math.random() * 190),
-            life: 1.1 + Math.random() * 0.5,
+            x: x + (Math.random() - 0.5) * 34,
+            y: y - Math.random() * 48,
+            vx: (Math.random() - 0.5) * 78,
+            vy: -(95 + Math.random() * 210),
+            life: 1.05 + Math.random() * 0.55,
             maxLife: 1.6,
-            size: 10 + Math.random() * 16,
-            color: i % 3 === 0 ? rgb(255, 235, 110) : rgb(255, 115, 42),
-            gravityScale: -0.08,
+            size: 9 + Math.random() * 14,
+            color: i % 3 === 0 ? rgb(255, 242, 125) : rgb(255, 118, 38),
+            gravityScale: -0.09,
             fadeOut: true,
             isGlow: true,
             isSmoke: false,
+            shape: i % 5 === 0 ? 'spark' : 'circle',
           });
         }
         break;
       }
       case WeaponId.CHAOS_GRENADE: {
-        const blasts = 1 + Math.floor(Math.random() * 3);
+        const blasts = 2 + Math.floor(Math.random() * 2);
         const colors = [
           rgb(255, 65, 210),
           rgb(255, 235, 60),
           rgb(75, 255, 220),
           rgb(165, 85, 255),
         ];
+        this.triggerFlash(colors[Math.floor(Math.random() * colors.length)], 0.30);
         for (let b = 0; b < blasts; b++) {
-          const ox = (Math.random() - 0.5) * 85;
-          const oy = (Math.random() - 0.5) * 40;
+          const ox = b === 0 ? 0 : (Math.random() - 0.5) * 90;
+          const oy = b === 0 ? 0 : (Math.random() - 0.5) * 42;
           const col = colors[b % colors.length];
-          this.explodeAt(x + ox, y + oy, p.ownerId, 26 + Math.floor(Math.random() * 24), 72, 44, col, rgb(255, 255, 255), b === 0);
+          const col2 = colors[(b + 1) % colors.length];
+          this.addExplosionFx(WeaponId.CHAOS_GRENADE, x + ox, y + oy, 78, 0.72, col, col2, b > 0);
+          this.explodeAt(x + ox, y + oy, p.ownerId, 24 + Math.floor(Math.random() * 18), 68, 40, col, col2, b === 0, false);
+          this.spawnShapedBurst(x + ox, y + oy, 14, col, 210, 'star', 3, 5.5, 0.35, 0.7, 0.16, 0.94);
         }
+        this.floatingTexts.push({
+          x,
+          y: y - 52,
+          text: 'CHAOS!',
+          color: rgb(255, 92, 225),
+          life: 1.25,
+          maxLife: 1.25,
+          scale: 1.25,
+        });
+        const subPool = [WeaponId.CLUSTER_BOMB, WeaponId.CHAOS_FIREWORK, WeaponId.ACID_GLOB];
         for (let i = 0; i < 6; i++) {
-          const vx = (Math.random() * 2 - 1) * 180;
-          const vy = -(180 + Math.random() * 140);
-          spawned.push(this.makeSub(p.ownerId, WeaponId.CLUSTER_BOMB, x, y - 10, vx, vy, 4.2));
+          const vx = (Math.random() * 2 - 1) * 195;
+          const vy = -(185 + Math.random() * 145);
+          spawned.push(this.makeSub(p.ownerId, subPool[i % subPool.length], x, y - 10, vx, vy, 4.2));
         }
         break;
       }
       default: {
+        const big = def.craterRadius >= 50;
+        this.addExplosionFx(p.weapon, x, y, def.blastRadius * 1.15, big ? 0.72 : 0.48, def.colorPrimary, def.colorSecondary, p.isSub);
         this.explodeAt(
           x,
           y,
@@ -1458,8 +1635,10 @@ export class GameEngine {
           def.craterRadius,
           def.colorPrimary,
           def.colorSecondary,
-          def.craterRadius >= 50
+          big,
+          false
         );
+        this.emitWeaponDetonationParticles(p, def);
         break;
       }
     }
@@ -1467,38 +1646,55 @@ export class GameEngine {
 
   private addLightningChain(x: number, y: number, ownerId: number, def: WeaponDef): void {
     const skyPts: Point2D[] = [];
-    const topX = x + (Math.random() - 0.5) * 80;
-    const segs = 10;
+    const topX = x + (Math.random() - 0.5) * 90;
+    const segs = 12;
     for (let i = 0; i <= segs; i++) {
       const t = i / segs;
-      const px = topX + (x - topX) * t + (i > 0 && i < segs ? (Math.random() - 0.5) * 46 : 0);
+      const px = topX + (x - topX) * t + (i > 0 && i < segs ? (Math.random() - 0.5) * 52 : 0);
       const py = y * t;
       skyPts.push({ x: px, y: py });
     }
-    this.lightnings.push({ points: skyPts, life: 0.55, maxLife: 0.55, color: def.colorPrimary });
+    this.lightnings.push({ points: skyPts, life: 0.62, maxLife: 0.62, color: def.colorPrimary });
 
-    for (const t of this.tanks) {
-      if (!t.alive) continue;
-      const d = Math.hypot(t.x - x, t.y - 12 - y);
-      if (d <= def.blastRadius) {
-        const chain: Point2D[] = [];
-        for (let i = 0; i <= 5; i++) {
-          const u = i / 5;
-          chain.push({
-            x: x + (t.x - x) * u + (Math.random() - 0.5) * 18,
-            y: y + (t.y - 14 - y) * u + (Math.random() - 0.5) * 18,
-          });
+    // True tank-to-tank chain lightning (up to 3 hops within 180px of each struck tank)
+    const hitIds = new Set<number>();
+    let curX = x;
+    let curY = y;
+    let curDmg = def.damage;
+    const maxChainDist = Math.max(def.blastRadius + 30, 175);
+
+    for (let hop = 0; hop < 4; hop++) {
+      let best: Tank | null = null;
+      let bestD = hop === 0 ? def.blastRadius : maxChainDist;
+      for (const t of this.tanks) {
+        if (!t.alive || hitIds.has(t.id)) continue;
+        const d = Math.hypot(t.x - curX, t.y - 12 - curY);
+        if (d <= bestD) {
+          bestD = d;
+          best = t;
         }
-        this.lightnings.push({ points: chain, life: 0.5, maxLife: 0.5, color: def.colorSecondary });
-        this.damageTank(
-          t,
-          Math.max(14, Math.trunc(def.damage * (1 - d / (def.blastRadius * 1.4)))),
-          ownerId,
-          'PRĄD!'
-        );
       }
+      if (!best) break;
+      hitIds.add(best.id);
+
+      const chain: Point2D[] = [];
+      for (let i = 0; i <= 6; i++) {
+        const u = i / 6;
+        chain.push({
+          x: curX + (best.x - curX) * u + (i > 0 && i < 6 ? (Math.random() - 0.5) * 24 : 0),
+          y: curY + (best.y - 14 - curY) * u + (i > 0 && i < 6 ? (Math.random() - 0.5) * 24 : 0),
+        });
+      }
+      this.lightnings.push({ points: chain, life: 0.56, maxLife: 0.56, color: hop === 0 ? def.colorSecondary : def.colorPrimary });
+      this.spawnShapedBurst(best.x, best.y - 14, 10, def.colorSecondary, 140, 'spark', 2, 3.6, 0.2, 0.36, 0.1, 0.92);
+      const dmg = Math.max(12, Math.trunc(curDmg * (hop === 0 ? 1 : 0.78)));
+      this.damageTank(best, dmg, ownerId, hop === 0 ? 'PRĄD!' : 'ŁAŃCUCH!');
+      curX = best.x;
+      curY = best.y - 14;
+      curDmg = dmg;
     }
-    this.spawnBurst(x, y, 22, def.colorPrimary, 190);
+
+    this.spawnShapedBurst(x, y, 22, def.colorPrimary, 210, 'spark', 2.4, 4.4, 0.22, 0.45, 0.12, 0.92);
   }
 
   private explodeAt(
@@ -1510,7 +1706,9 @@ export class GameEngine {
     craterRadius: number,
     colorA: RGBA,
     colorB: RGBA,
-    big: boolean
+    big: boolean,
+    addDefaultFx = true,
+    scorchColor?: RGBA
   ): void {
     if (big) {
       this.sound.playBoomBig();
@@ -1519,7 +1717,21 @@ export class GameEngine {
       this.sound.playBoomSmall();
       this.shakeMag = Math.max(this.shakeMag, 6.5);
     }
-    if (craterRadius > 1) this.terrain.carveCircle(x, y, craterRadius);
+    if (craterRadius > 1) {
+      this.terrain.carveCircle(x, y, craterRadius, scorchColor);
+    }
+    if (addDefaultFx) {
+      this.addExplosionFx(
+        big ? WeaponId.HEAVY_SHELL : WeaponId.STANDARD,
+        x,
+        y,
+        blastRadius * 1.05,
+        big ? 0.65 : 0.44,
+        colorA,
+        colorB,
+        false
+      );
+    }
     this.shockwaves.push({
       x,
       y,
@@ -1530,25 +1742,28 @@ export class GameEngine {
       color: colorA,
       strokeWidth: big ? 9 : 5.5,
     });
-    this.spawnBurst(x, y, big ? 34 : 18, colorA, big ? 240 : 155);
-    this.spawnBurst(x, y, big ? 20 : 10, colorB, big ? 170 : 110);
+    this.spawnBurst(x, y, big ? 30 : 16, colorA, big ? 235 : 155);
+    this.spawnBurst(x, y, big ? 16 : 9, colorB, big ? 165 : 108);
     const chunks = big ? 14 : 6;
     for (let i = 0; i < chunks; i++) {
       const a = -Math.random() * Math.PI;
-      const sp = 90 + Math.random() * 190;
+      const sp = 95 + Math.random() * 195;
       this.particles.push({
         x,
         y,
         vx: Math.cos(a) * sp,
-        vy: Math.sin(a) * sp - 40,
-        life: 0.9,
-        maxLife: 0.9,
-        size: 3.5 + Math.random() * 3,
+        vy: Math.sin(a) * sp - 42,
+        life: 0.72 + Math.random() * 0.32,
+        maxLife: 1.04,
+        size: 3.5 + Math.random() * 3.2,
         color: this.activeBiome.dirtMain,
         gravityScale: 1.1,
         fadeOut: true,
         isGlow: false,
         isSmoke: false,
+        shape: 'debris',
+        rotation: Math.random() * 6.28,
+        spin: (Math.random() - 0.5) * 14,
       });
     }
 
@@ -1588,19 +1803,22 @@ export class GameEngine {
     if (t.hp <= 0) {
       t.alive = false;
       this.sound.playBoomBig();
-      this.shakeMag = Math.max(this.shakeMag, 18);
+      this.shakeMag = Math.max(this.shakeMag, 20);
+      this.triggerFlash(rgb(255, 210, 120), 0.32);
+      this.addExplosionFx(WeaponId.HEAVY_SHELL, t.x, t.y - 10, 96, 0.92, rgb(255, 165, 48), rgb(255, 62, 28), false);
       this.shockwaves.push({
         x: t.x,
         y: t.y - 10,
         radius: 10,
-        maxRadius: 115,
+        maxRadius: 120,
         life: 0.65,
         maxLife: 0.65,
         color: rgb(255, 195, 70),
         strokeWidth: 10,
       });
-      this.spawnBurst(t.x, t.y - 12, 45, rgb(255, 125, 38), 260);
-      this.spawnBurst(t.x, t.y - 12, 22, t.colorLight, 200);
+      this.spawnBurst(t.x, t.y - 12, 42, rgb(255, 125, 38), 265);
+      this.spawnShapedBurst(t.x, t.y - 12, 18, t.colorLight, 210, 'debris', 4, 7.5, 0.55, 1.0, 1.0, 0.98);
+      this.spawnSmokePlume(t.x, t.y - 14, 14, argb(185, 48, 44, 48), 24, 68, 10, 18);
       this.terrain.carveCircle(t.x, t.y, 28);
       this.floatingTexts.push({
         x: t.x,
@@ -1630,31 +1848,32 @@ export class GameEngine {
         const dx = bh.x - t.x;
         const dy = bh.y - (t.y - 12);
         const d = Math.hypot(dx, dy);
-        if (d >= 14 && d <= 220) {
-          const pull = (1 - d / 220) * 95 * dt;
+        if (d >= 12 && d <= 235) {
+          const pull = (1 - d / 235) * 115 * dt;
           t.x = clamp(t.x + (dx / d) * pull, 26, this.terrain.width - 26);
-          if (dy < -12) {
-            t.y -= pull * 0.5;
+          if (dy < -10) {
+            t.y -= pull * 0.55;
             t.falling = true;
           }
         }
       }
-      if (Math.random() < 0.7) {
+      if (Math.random() < 0.85) {
         const a = Math.random() * 6.28;
-        const dist = 60 + Math.random() * 55;
+        const dist = 56 + Math.random() * 68;
         this.particles.push({
           x: bh.x + Math.cos(a) * dist,
           y: bh.y + Math.sin(a) * dist,
-          vx: -Math.cos(a) * 120,
-          vy: -Math.sin(a) * 120,
+          vx: -Math.cos(a) * 135 - Math.sin(a) * 55,
+          vy: -Math.sin(a) * 135 + Math.cos(a) * 55,
           life: 0.36,
           maxLife: 0.36,
-          size: 4,
-          color: rgb(195, 110, 255),
+          size: 3.6 + Math.random() * 2,
+          color: Math.random() < 0.4 ? rgb(245, 200, 255) : rgb(185, 85, 255),
           gravityScale: 0,
           fadeOut: true,
           isGlow: true,
           isSmoke: false,
+          shape: 'spark',
         });
       }
       if (!bh.carved && bh.life <= bh.maxLife * 0.4) {
@@ -1662,7 +1881,10 @@ export class GameEngine {
         this.terrain.carveCircle(bh.x, bh.y, 74, argb(180, 32, 8, 52));
       }
       if (bh.life <= 0) {
-        this.explodeAt(bh.x, bh.y, bh.ownerId, 62, 112, 40, rgb(185, 92, 255), rgb(255, 255, 255), true);
+        this.addExplosionFx(WeaponId.BLACK_HOLE, bh.x, bh.y, 126, 0.92, rgb(185, 92, 255), rgb(255, 255, 255), false);
+        this.explodeAt(bh.x, bh.y, bh.ownerId, 62, 112, 40, rgb(185, 92, 255), rgb(255, 255, 255), true, false, argb(185, 36, 10, 60));
+        this.spawnShapedBurst(bh.x, bh.y, 26, rgb(225, 165, 255), 255, 'star', 3, 5.5, 0.38, 0.72, 0, 0.93);
+        this.triggerFlash(rgb(215, 145, 255), 0.38);
       } else {
         next.push(bh);
       }
@@ -2008,14 +2230,349 @@ export class GameEngine {
     }
   }
 
+  private addExplosionFx(
+    weapon: WeaponId,
+    x: number,
+    y: number,
+    radius: number,
+    duration: number,
+    colorA: RGBA,
+    colorB: RGBA,
+    isSub = false
+  ): void {
+    this.explosions.push({
+      weapon,
+      x,
+      y,
+      radius,
+      life: duration,
+      maxLife: duration,
+      colorA,
+      colorB,
+      seed: Math.random() * 1000,
+      isSub,
+    });
+  }
+
+  private triggerFlash(color: RGBA, alpha: number): void {
+    if (alpha > this.flashAlpha) {
+      this.flashAlpha = Math.min(0.6, alpha);
+      this.flashColor = color;
+    }
+  }
+
+  private spawnShapedBurst(
+    x: number,
+    y: number,
+    count: number,
+    color: RGBA,
+    speed: number,
+    shape: ParticleShape,
+    sizeMin: number,
+    sizeMax: number,
+    lifeMin: number,
+    lifeMax: number,
+    gravityScale: number,
+    drag = 0.96
+  ): void {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = (0.35 + Math.random() * 0.75) * speed;
+      const life = lifeMin + Math.random() * (lifeMax - lifeMin);
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        life,
+        maxLife: life,
+        size: sizeMin + Math.random() * (sizeMax - sizeMin),
+        color,
+        gravityScale,
+        fadeOut: true,
+        isGlow: shape === 'spark' || shape === 'star' || shape === 'shard',
+        isSmoke: shape === 'smoke',
+        shape,
+        rotation: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 14,
+        drag,
+      });
+    }
+  }
+
+  private spawnSmokePlume(
+    x: number,
+    y: number,
+    count: number,
+    color: RGBA,
+    radiusSpread: number,
+    riseSpeed: number,
+    sizeMin: number,
+    sizeMax: number
+  ): void {
+    for (let i = 0; i < count; i++) {
+      const life = 0.65 + Math.random() * 0.55;
+      this.particles.push({
+        x: x + (Math.random() - 0.5) * radiusSpread * 2,
+        y: y + (Math.random() - 0.5) * radiusSpread * 0.6,
+        vx: (Math.random() - 0.5) * 32 + this.wind * 0.25,
+        vy: -riseSpeed * (0.55 + Math.random() * 0.7),
+        life,
+        maxLife: life,
+        size: sizeMin + Math.random() * (sizeMax - sizeMin),
+        color,
+        gravityScale: -0.06,
+        fadeOut: true,
+        isGlow: false,
+        isSmoke: true,
+        shape: 'smoke',
+        drag: 0.97,
+      });
+    }
+  }
+
+  private emitProjectileTrailParticle(p: Projectile, def: WeaponDef): void {
+    const wid = p.weapon;
+    if (wid === WeaponId.ACID_GLOB) {
+      if (Math.random() < 0.72) {
+        this.particles.push({
+          x: p.x + (Math.random() - 0.5) * 4,
+          y: p.y + (Math.random() - 0.5) * 4,
+          vx: (Math.random() - 0.5) * 24,
+          vy: -15 - Math.random() * 20,
+          life: 0.34,
+          maxLife: 0.34,
+          size: 2.5 + Math.random() * 2.8,
+          color: def.colorPrimary,
+          gravityScale: -0.1,
+          fadeOut: true,
+          isGlow: false,
+          isSmoke: false,
+          shape: 'bubble',
+        });
+      }
+      return;
+    }
+    if (wid === WeaponId.CRYO_FREEZE) {
+      if (Math.random() < 0.8) {
+        this.particles.push({
+          x: p.x + (Math.random() - 0.5) * 5,
+          y: p.y + (Math.random() - 0.5) * 5,
+          vx: (Math.random() - 0.5) * 26,
+          vy: 12 + Math.random() * 18,
+          life: 0.38,
+          maxLife: 0.38,
+          size: 3 + Math.random() * 2.6,
+          color: Math.random() < 0.5 ? def.colorPrimary : def.colorSecondary,
+          gravityScale: 0.12,
+          fadeOut: true,
+          isGlow: true,
+          isSmoke: false,
+          shape: 'shard',
+          rotation: Math.random() * 6.28,
+          spin: (Math.random() - 0.5) * 9,
+        });
+      }
+      return;
+    }
+    if (wid === WeaponId.CHAOS_FIREWORK || wid === WeaponId.CHAOS_GRENADE) {
+      const cols = [rgb(255, 80, 190), rgb(80, 255, 225), rgb(255, 232, 82), rgb(175, 110, 255)];
+      if (Math.random() < 0.85) {
+        this.particles.push({
+          x: p.x + (Math.random() - 0.5) * 4,
+          y: p.y + (Math.random() - 0.5) * 4,
+          vx: (Math.random() - 0.5) * 35,
+          vy: (Math.random() - 0.5) * 35,
+          life: 0.34,
+          maxLife: 0.34,
+          size: 3.2 + Math.random() * 2.2,
+          color: cols[Math.floor(Math.random() * cols.length)],
+          gravityScale: 0.08,
+          fadeOut: true,
+          isGlow: true,
+          isSmoke: false,
+          shape: 'star',
+          rotation: Math.random() * 6.28,
+          spin: (Math.random() - 0.5) * 14,
+        });
+      }
+      return;
+    }
+    if (wid === WeaponId.MINI_NUKE || wid === WeaponId.HEAVY_SHELL || wid === WeaponId.THERMOBARIC || wid === WeaponId.CARPET_STRIKE) {
+      if (Math.random() < 0.8) {
+        this.particles.push({
+          x: p.x + (Math.random() - 0.5) * 4,
+          y: p.y + (Math.random() - 0.5) * 4,
+          vx: (Math.random() - 0.5) * 18,
+          vy: -12 - Math.random() * 14,
+          life: 0.42,
+          maxLife: 0.42,
+          size: wid === WeaponId.MINI_NUKE ? 5.6 : 4.2,
+          color: Math.random() < 0.55 ? argb(150, 92, 82, 78) : def.colorPrimary,
+          gravityScale: -0.04,
+          fadeOut: true,
+          isGlow: false,
+          isSmoke: true,
+          shape: 'smoke',
+        });
+      }
+      return;
+    }
+    if (wid === WeaponId.METEOR_SHOWER || wid === WeaponId.VOLCANO_MAKER || wid === WeaponId.NAPALM) {
+      if (Math.random() < 0.9) {
+        this.particles.push({
+          x: p.x + (Math.random() - 0.5) * 5,
+          y: p.y + (Math.random() - 0.5) * 5,
+          vx: -p.vx * 0.08 + (Math.random() - 0.5) * 28,
+          vy: -20 - Math.random() * 35,
+          life: 0.36,
+          maxLife: 0.36,
+          size: 3.4 + Math.random() * 3,
+          color: Math.random() < 0.5 ? def.colorPrimary : def.colorSecondary,
+          gravityScale: -0.1,
+          fadeOut: true,
+          isGlow: true,
+          isSmoke: false,
+          shape: 'spark',
+        });
+      }
+      return;
+    }
+    if (wid === WeaponId.PLASMA_ORB || wid === WeaponId.TESLA_LIGHTNING || wid === WeaponId.TELEPORTER || wid === WeaponId.ARC_BOOMERANG) {
+      if (Math.random() < 0.8) {
+        this.particles.push({
+          x: p.x + (Math.random() - 0.5) * 5,
+          y: p.y + (Math.random() - 0.5) * 5,
+          vx: (Math.random() - 0.5) * 32,
+          vy: (Math.random() - 0.5) * 32,
+          life: 0.24,
+          maxLife: 0.24,
+          size: 2.8 + Math.random() * 2,
+          color: Math.random() < 0.45 ? def.colorSecondary : def.colorPrimary,
+          gravityScale: 0,
+          fadeOut: true,
+          isGlow: true,
+          isSmoke: false,
+          shape: wid === WeaponId.TELEPORTER ? 'star' : 'spark',
+        });
+      }
+      return;
+    }
+    if (wid === WeaponId.HOMING_MISSILE) {
+      if (Math.random() < 0.9) {
+        this.particles.push({
+          x: p.x,
+          y: p.y,
+          vx: -p.vx * 0.1 + (Math.random() - 0.5) * 18,
+          vy: -p.vy * 0.1 + (Math.random() - 0.5) * 18,
+          life: 0.4,
+          maxLife: 0.4,
+          size: 4,
+          color: Math.random() < 0.45 ? rgb(255, 210, 92) : argb(145, 210, 212, 222),
+          gravityScale: -0.05,
+          fadeOut: true,
+          isGlow: false,
+          isSmoke: true,
+          shape: 'smoke',
+        });
+      }
+      return;
+    }
+    if (Math.random() < 0.65) {
+      this.particles.push({
+        x: p.x,
+        y: p.y,
+        vx: (Math.random() - 0.5) * 18,
+        vy: (Math.random() - 0.5) * 18,
+        life: 0.28,
+        maxLife: 0.28,
+        size: 3,
+        color: def.colorPrimary,
+        gravityScale: 0.02,
+        fadeOut: true,
+        isGlow: true,
+        isSmoke: false,
+        shape: 'circle',
+      });
+    }
+  }
+
+  private emitWeaponDetonationParticles(p: Projectile, def: WeaponDef): void {
+    const x = p.x;
+    const y = p.y;
+    switch (p.weapon) {
+      case WeaponId.SHRAPNEL_RAIN:
+        this.spawnShapedBurst(x, y, 10, rgb(235, 244, 255), 185, 'spark', 2, 3.6, 0.22, 0.42, 0.55, 0.94);
+        break;
+      case WeaponId.CHAOS_FIREWORK: {
+        const cols = [rgb(255, 80, 180), rgb(80, 255, 220), rgb(255, 230, 80), rgb(160, 110, 255)];
+        for (let i = 0; i < 4; i++) {
+          this.spawnShapedBurst(x, y, 4, cols[i], 145, 'star', 2.8, 4.8, 0.35, 0.65, 0.2, 0.94);
+        }
+        break;
+      }
+      case WeaponId.HEAVY_SHELL:
+        this.spawnSmokePlume(x, y - 10, 12, argb(180, 62, 54, 52), 26, 72, 10, 19);
+        this.spawnShapedBurst(x, y, 18, rgb(255, 192, 68), 240, 'spark', 2.6, 4.5, 0.3, 0.6, 0.55, 0.94);
+        break;
+      case WeaponId.CARPET_STRIKE:
+        this.spawnSmokePlume(x, y - 6, 6, argb(165, 58, 56, 62), 14, 52, 7, 13);
+        break;
+      case WeaponId.PLASMA_ORB:
+        this.spawnShapedBurst(x, y, 18, def.colorPrimary, 195, 'spark', 2.5, 4.4, 0.28, 0.52, 0.05, 0.92);
+        this.spawnShapedBurst(x, y, 10, def.colorSecondary, 140, 'star', 2.8, 4.8, 0.26, 0.48, 0, 0.93);
+        this.triggerFlash(def.colorPrimary, 0.14);
+        break;
+      case WeaponId.GROUND_DRILLER:
+        this.spawnShapedBurst(x, y - 8, 18, this.activeBiome.dirtMain, 220, 'debris', 3.5, 6.8, 0.5, 0.92, 1.05, 0.98);
+        this.spawnSmokePlume(x, y - 12, 9, argb(155, 138, 114, 88), 18, 68, 9, 16);
+        break;
+      case WeaponId.IRON_ROLLER:
+        this.spawnShapedBurst(x, y, 18, rgb(255, 226, 138), 210, 'spark', 2.2, 4, 0.28, 0.52, 0.65, 0.94);
+        this.spawnSmokePlume(x, y - 6, 6, argb(145, 165, 168, 178), 16, 42, 7, 13);
+        break;
+      case WeaponId.ARC_BOOMERANG:
+        this.spawnShapedBurst(x, y, 14, def.colorPrimary, 165, 'spark', 2.4, 4, 0.24, 0.42, 0.1, 0.93);
+        break;
+      case WeaponId.HOMING_MISSILE:
+        this.spawnSmokePlume(x, y - 6, 7, argb(165, 76, 68, 68), 16, 48, 8, 14);
+        this.spawnShapedBurst(x, y, 14, rgb(255, 200, 72), 185, 'spark', 2.4, 4.2, 0.25, 0.45, 0.35, 0.94);
+        break;
+      case WeaponId.LIGHT_MORTAR:
+        this.spawnSmokePlume(x, y - 5, 5, argb(135, 185, 208, 232), 10, 34, 6, 10);
+        break;
+      case WeaponId.STANDARD:
+      case WeaponId.TRIPLE_BURST:
+      case WeaponId.CLUSTER_BOMB:
+      case WeaponId.BOUNCY_BALL:
+      case WeaponId.FROG_HOPPER:
+        this.spawnSmokePlume(x, y - 6, 5, argb(145, 92, 84, 82), 12, 38, 6, 12);
+        break;
+      default:
+        break;
+    }
+  }
+
   private updateEffects(dt: number): void {
+    if (this.flashAlpha > 0) {
+      this.flashAlpha = Math.max(0, this.flashAlpha - dt * 1.45);
+    }
+
     const nextParticles: Particle[] = [];
     for (const p of this.particles) {
       p.life -= dt;
       if (p.life <= 0) continue;
+      if (p.drag !== undefined) {
+        const d = Math.pow(p.drag, dt * 60);
+        p.vx *= d;
+        p.vy *= d;
+      }
       p.vy += this.gravity * p.gravityScale * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
+      if (p.spin !== undefined) {
+        p.rotation = (p.rotation ?? 0) + p.spin * dt;
+      }
       nextParticles.push(p);
     }
     this.particles = nextParticles;
@@ -2029,6 +2586,11 @@ export class GameEngine {
       nextSw.push(s);
     }
     this.shockwaves = nextSw;
+
+    this.explosions = this.explosions.filter((e) => {
+      e.life -= dt;
+      return e.life > 0;
+    });
 
     this.beams = this.beams.filter((b) => {
       b.life -= dt;

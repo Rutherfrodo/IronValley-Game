@@ -19,11 +19,14 @@ import {
   Crate,
   CRATE_STYLES,
   CrateType,
+  ExplosionEffect,
   LightningArc,
   MuzzleBlast,
+  Particle,
   Projectile,
   Tank,
   TurnPhase,
+  WeaponId,
 } from './GameModels';
 import { getWeapon } from './Weapons';
 
@@ -177,7 +180,14 @@ export class GameRenderer {
 
     for (const b of engine.beams) this.drawBeam(ctx, b);
     for (const bh of engine.blackHoles) this.drawBlackHole(ctx, bh, engine.globalTime);
-    for (const p of engine.projectiles) this.drawProjectile(ctx, p);
+    for (const p of engine.projectiles) this.drawProjectile(ctx, p, engine.globalTime);
+    // Live targeting reticle for locked Homing Missiles
+    for (const p of engine.projectiles) {
+      if (p.weapon === WeaponId.HOMING_MISSILE && p.targetTankId !== undefined) {
+        const tgt = engine.tanks.find((tk) => tk.id === p.targetTankId && tk.alive);
+        if (tgt) this.drawTargetLockReticle(ctx, tgt, engine.globalTime);
+      }
+    }
     for (const l of engine.lightnings) this.drawLightning(ctx, l);
 
     for (const sw of engine.shockwaves) {
@@ -189,38 +199,9 @@ export class GameRenderer {
       ctx.stroke();
     }
 
+    for (const ex of engine.explosions) this.drawExplosion(ctx, ex);
     for (const mb of engine.muzzleBlasts) this.drawMuzzleBlast(ctx, mb);
-
-    for (const pt of engine.particles) {
-      const frac = clamp(pt.life / pt.maxLife, 0, 1);
-      const a = pt.fadeOut ? frac * pt.color.a : pt.color.a;
-      if (pt.isSmoke) {
-        const grow = 0.85 + (1 - frac) * 1.35;
-        ctx.fillStyle = cssWithAlpha(pt.color, a * 0.78);
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, Math.max(0.5, pt.size * grow), 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        if (pt.isGlow) {
-          ctx.lineCap = 'round';
-          ctx.lineWidth = pt.size * (0.7 + 0.5 * frac);
-          ctx.strokeStyle = cssWithAlpha(pt.color, a);
-          ctx.beginPath();
-          ctx.moveTo(pt.x, pt.y);
-          ctx.lineTo(pt.x - pt.vx * 0.022, pt.y - pt.vy * 0.022);
-          ctx.stroke();
-
-          ctx.fillStyle = cssWithAlpha(pt.color, a / 3);
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, Math.max(0.5, pt.size * 2.2), 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.fillStyle = cssWithAlpha(pt.color, a);
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, Math.max(0.5, pt.size * (0.4 + 0.6 * frac)), 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
+    for (const pt of engine.particles) this.drawParticle(ctx, pt);
 
     ctx.textAlign = 'center';
     for (const ft of engine.floatingTexts) {
@@ -235,12 +216,734 @@ export class GameRenderer {
 
     ctx.restore();
 
+    // Subtle full-screen flash for high-impact detonations
+    if (engine.flashAlpha > 0.01) {
+      ctx.fillStyle = cssWithAlpha(engine.flashColor, engine.flashAlpha * 255);
+      ctx.fillRect(cam.playLeft, cam.playTop, cam.playW, cam.playH);
+    }
+
     if (isInset) {
       ctx.strokeStyle = cssWithAlpha(theme.accentGlow, 125);
       ctx.lineWidth = 2;
       ctx.strokeRect(cam.playLeft, cam.playTop, cam.playW, cam.playH);
     }
     return cam;
+  }
+
+  private drawParticle(ctx: CanvasRenderingContext2D, pt: Particle): void {
+    const frac = clamp(pt.life / pt.maxLife, 0, 1);
+    const a = pt.fadeOut ? frac * pt.color.a : pt.color.a;
+    const shape = pt.shape ?? (pt.isSmoke ? 'smoke' : 'circle');
+
+    if (shape === 'smoke' || pt.isSmoke) {
+      const grow = 0.82 + (1 - frac) * 1.45;
+      ctx.fillStyle = cssWithAlpha(pt.color, a * 0.78);
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, Math.max(0.5, pt.size * grow), 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+
+    if (shape === 'bubble') {
+      const r = Math.max(0.8, pt.size * (0.7 + 0.55 * (1 - frac)));
+      ctx.fillStyle = cssWithAlpha(pt.color, a * 0.35);
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = cssWithAlpha(pt.color, a * 0.92);
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.fillStyle = cssArgb(a * 0.8, 255, 255, 255);
+      ctx.beginPath();
+      ctx.arc(pt.x - r * 0.3, pt.y - r * 0.3, Math.max(0.6, r * 0.25), 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+
+    if (shape === 'shard') {
+      ctx.save();
+      ctx.translate(pt.x, pt.y);
+      ctx.rotate(pt.rotation ?? 0);
+      const sz = Math.max(1, pt.size * (0.55 + 0.45 * frac));
+      ctx.fillStyle = cssWithAlpha(pt.color, a);
+      ctx.beginPath();
+      ctx.moveTo(0, -sz * 1.35);
+      ctx.lineTo(sz * 0.58, 0);
+      ctx.lineTo(0, sz * 1.35);
+      ctx.lineTo(-sz * 0.58, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = cssArgb(a * 0.8, 255, 255, 255);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (shape === 'star') {
+      ctx.save();
+      ctx.translate(pt.x, pt.y);
+      ctx.rotate(pt.rotation ?? 0);
+      const sz = Math.max(1, pt.size * (0.55 + 0.6 * frac));
+      ctx.fillStyle = cssWithAlpha(pt.color, a);
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const rr = i % 2 === 0 ? sz * 1.3 : sz * 0.45;
+        const ang = (i * Math.PI) / 4;
+        if (i === 0) ctx.moveTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
+        else ctx.lineTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = cssArgb(a * 0.9, 255, 255, 255);
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(0.6, sz * 0.28), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    if (shape === 'debris') {
+      ctx.save();
+      ctx.translate(pt.x, pt.y);
+      ctx.rotate(pt.rotation ?? 0);
+      const sz = Math.max(1, pt.size * (0.65 + 0.35 * frac));
+      ctx.fillStyle = cssWithAlpha(pt.color, a);
+      ctx.fillRect(-sz * 0.7, -sz * 0.5, sz * 1.4, sz);
+      ctx.fillStyle = cssArgb(a * 0.3, 0, 0, 0);
+      ctx.fillRect(-sz * 0.7, 0, sz * 1.4, sz * 0.5);
+      ctx.restore();
+      return;
+    }
+
+    if (shape === 'ring') {
+      ctx.strokeStyle = cssWithAlpha(pt.color, a);
+      ctx.lineWidth = Math.max(1, 2.2 * frac);
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, Math.max(1, pt.size * (1.6 - frac * 0.6)), 0, Math.PI * 2);
+      ctx.stroke();
+      return;
+    }
+
+    if (pt.isGlow || shape === 'spark') {
+      ctx.lineCap = 'round';
+      ctx.lineWidth = pt.size * (0.7 + 0.5 * frac);
+      ctx.strokeStyle = cssWithAlpha(pt.color, a);
+      ctx.beginPath();
+      ctx.moveTo(pt.x, pt.y);
+      ctx.lineTo(pt.x - pt.vx * 0.028, pt.y - pt.vy * 0.028);
+      ctx.stroke();
+
+      ctx.fillStyle = cssWithAlpha(pt.color, a * 0.34);
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, Math.max(0.5, pt.size * 2.1), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = cssWithAlpha(pt.color, a);
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, Math.max(0.5, pt.size * (0.4 + 0.6 * frac)), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  private drawTargetLockReticle(ctx: CanvasRenderingContext2D, t: Tank, time: number): void {
+    const pulse = 1 + Math.sin(time * 18) * 0.12;
+    const r = 28 * pulse;
+    ctx.save();
+    ctx.translate(t.x, t.y - 12);
+    ctx.rotate(time * 2.8);
+    ctx.strokeStyle = cssArgb(215, 255, 62, 62);
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * (r - 8), Math.sin(a) * (r - 8));
+      ctx.lineTo(Math.cos(a) * (r + 8), Math.sin(a) * (r + 8));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawExplosion(ctx: CanvasRenderingContext2D, ex: ExplosionEffect): void {
+    const frac = clamp(ex.life / ex.maxLife, 0, 1); // 1 -> 0
+    const prog = 1 - frac; // 0 -> 1
+    const easeOut = 1 - (1 - prog) * (1 - prog);
+    const R = ex.radius;
+    const x = ex.x;
+    const y = ex.y;
+
+    ctx.save();
+    ctx.translate(x, y);
+
+    switch (ex.weapon) {
+      case WeaponId.MINI_NUKE: {
+        // Iconic animated mushroom cloud + Wilson vapor rings
+        const stalkH = R * (0.25 + easeOut * 1.18);
+        const stalkW = R * (0.18 + easeOut * 0.14);
+        const capR = R * (0.28 + easeOut * 0.62);
+        const capY = -stalkH;
+
+        // Ground fireball bloom
+        const baseGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, R * (0.6 + easeOut * 0.65));
+        baseGrad.addColorStop(0, cssArgb(frac * 245, 255, 255, 230));
+        baseGrad.addColorStop(0.45, cssArgb(frac * 195, 255, 148, 38));
+        baseGrad.addColorStop(1, cssArgb(0, 255, 70, 20));
+        ctx.fillStyle = baseGrad;
+        ctx.beginPath();
+        ctx.arc(0, 0, R * (0.6 + easeOut * 0.65), 0, Math.PI * 2);
+        ctx.fill();
+
+        // Stalk column
+        ctx.fillStyle = cssArgb(frac * 215, 215, 128, 62);
+        ctx.beginPath();
+        ctx.moveTo(-stalkW * 1.35, 6);
+        ctx.quadraticCurveTo(-stalkW * 0.55, capY * 0.5, -stalkW * 0.72, capY + capR * 0.2);
+        ctx.lineTo(stalkW * 0.72, capY + capR * 0.2);
+        ctx.quadraticCurveTo(stalkW * 0.55, capY * 0.5, stalkW * 1.35, 6);
+        ctx.closePath();
+        ctx.fill();
+
+        // Bright stalk core
+        ctx.fillStyle = cssArgb(frac * 225, 255, 224, 125);
+        ctx.fillRect(-stalkW * 0.34, capY + capR * 0.15, stalkW * 0.68, Math.max(4, stalkH - capR * 0.1));
+
+        // Mushroom cap (multi-lobe billowing dome)
+        const capGrad = ctx.createRadialGradient(0, capY - capR * 0.1, capR * 0.1, 0, capY, capR);
+        capGrad.addColorStop(0, cssArgb(frac * 250, 255, 248, 195));
+        capGrad.addColorStop(0.55, cssArgb(frac * 230, 255, 132, 42));
+        capGrad.addColorStop(1, cssArgb(frac * 140, 108, 42, 32));
+        ctx.fillStyle = capGrad;
+        drawOvalPath(ctx, -capR * 1.28, capY - capR * 0.58, capR * 1.28, capY + capR * 0.38);
+        ctx.fill();
+
+        // Glowing underside ring
+        ctx.strokeStyle = cssArgb(frac * 215, 255, 242, 165);
+        ctx.lineWidth = Math.max(1.5, 6 * frac);
+        drawOvalPath(ctx, -capR * 1.05, capY + capR * 0.05, capR * 1.05, capY + capR * 0.38);
+        ctx.stroke();
+
+        // Wilson condensation rings around the stem
+        for (const hFrac of [0.35, 0.62]) {
+          const rw = R * (0.48 + easeOut * 0.52) * (hFrac === 0.35 ? 1.1 : 0.85);
+          ctx.strokeStyle = cssArgb(frac * 175, 255, 250, 238);
+          ctx.lineWidth = Math.max(1, 4.5 * frac);
+          drawOvalPath(ctx, -rw, -stalkH * hFrac - rw * 0.16, rw, -stalkH * hFrac + rw * 0.16);
+          ctx.stroke();
+        }
+        break;
+      }
+
+      case WeaponId.THERMOBARIC: {
+        // Superheated translucent vapor dome + horizontal blast streaks
+        const domeR = R * (0.28 + easeOut * 0.92);
+        const grad = ctx.createRadialGradient(0, 0, domeR * 0.08, 0, 0, domeR);
+        grad.addColorStop(0, cssArgb(frac * 255, 255, 250, 225));
+        grad.addColorStop(0.5, cssArgb(frac * 200, 255, 138, 36));
+        grad.addColorStop(0.84, cssArgb(frac * 150, 245, 58, 28));
+        grad.addColorStop(1, cssArgb(0, 245, 58, 28));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, domeR, Math.PI, 0, false);
+        ctx.arc(0, 0, domeR * 0.92, 0, Math.PI, false);
+        ctx.closePath();
+        ctx.fill();
+
+        // White-hot compression shell
+        ctx.strokeStyle = cssArgb(frac * 230, 255, 238, 175);
+        ctx.lineWidth = Math.max(1.5, 7 * frac);
+        ctx.beginPath();
+        ctx.arc(0, 0, domeR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Horizontal air-blast wind streaks
+        ctx.strokeStyle = cssArgb(frac * 215, 255, 212, 118);
+        ctx.lineWidth = Math.max(1, 3.2 * frac);
+        for (const dir of [-1, 1]) {
+          for (let i = -2; i <= 2; i++) {
+            const sy = i * 10 - 6;
+            const len = R * (0.45 + easeOut * 0.72);
+            ctx.beginPath();
+            ctx.moveTo(dir * domeR * 0.25, sy);
+            ctx.lineTo(dir * len, sy - i * 3);
+            ctx.stroke();
+          }
+        }
+        break;
+      }
+
+      case WeaponId.SEISMIC_QUAKE: {
+        // Ground-hugging jagged seismic crack rays + twin earth ellipses
+        const crackR = R * (0.25 + easeOut * 0.9);
+        ctx.strokeStyle = cssArgb(frac * 240, 232, 192, 112);
+        ctx.lineWidth = Math.max(1.5, 5.5 * frac);
+        drawOvalPath(ctx, -crackR, -crackR * 0.22, crackR, crackR * 0.22);
+        ctx.stroke();
+        drawOvalPath(ctx, -crackR * 0.62, -crackR * 0.14, crackR * 0.62, crackR * 0.14);
+        ctx.stroke();
+
+        // Jagged ground fracture bolts
+        ctx.strokeStyle = cssArgb(frac * 235, 255, 215, 115);
+        ctx.lineWidth = Math.max(1.2, 3.2 * frac);
+        for (let i = 0; i < 8; i++) {
+          const side = i % 2 === 0 ? -1 : 1;
+          const a = (side === -1 ? Math.PI : 0) + (((i % 4) - 1.5) * 0.26);
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          for (let s = 1; s <= 4; s++) {
+            const d = crackR * (s / 4);
+            const jx = Math.sin(ex.seed + i * 7 + s * 3) * 8;
+            const jy = Math.cos(ex.seed + i * 5 + s * 4) * 7 - Math.abs(Math.sin(a)) * 6;
+            ctx.lineTo(Math.cos(a) * d + jx, Math.sin(a) * d * 0.35 + jy);
+          }
+          ctx.stroke();
+        }
+        break;
+      }
+
+      case WeaponId.BLACK_HOLE: {
+        // Singularity implosion / supernova violet-white ring
+        const r = R * (ex.isSub ? 0.2 + easeOut * 0.7 : 0.95 - easeOut * 0.3 + easeOut * 0.45);
+        const grad = ctx.createRadialGradient(0, 0, r * 0.08, 0, 0, r);
+        grad.addColorStop(0, cssArgb(frac * 255, 255, 255, 255));
+        grad.addColorStop(0.28, cssArgb(frac * 240, 198, 92, 255));
+        grad.addColorStop(0.65, cssArgb(frac * 145, 72, 18, 128));
+        grad.addColorStop(1, cssArgb(0, 12, 4, 24));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Swirling tilted accretion ring
+        ctx.save();
+        ctx.rotate(prog * 4.5 + ex.seed);
+        ctx.strokeStyle = cssArgb(frac * 240, 232, 182, 255);
+        ctx.lineWidth = Math.max(1.5, 4.5 * frac);
+        drawOvalPath(ctx, -r * 0.9, -r * 0.28, r * 0.9, r * 0.28);
+        ctx.stroke();
+        ctx.rotate(Math.PI * 0.5);
+        ctx.strokeStyle = cssArgb(frac * 195, 165, 92, 255);
+        drawOvalPath(ctx, -r * 0.75, -r * 0.22, r * 0.75, r * 0.22);
+        ctx.stroke();
+        ctx.restore();
+        break;
+      }
+
+      case WeaponId.CRYO_FREEZE: {
+        // Growing crystalline 6-pointed snowflake / frostnova!
+        const r = R * (0.22 + easeOut * 0.85);
+        const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+        grad.addColorStop(0, cssArgb(frac * 235, 240, 252, 255));
+        grad.addColorStop(0.55, cssArgb(frac * 165, 118, 228, 255));
+        grad.addColorStop(1, cssArgb(0, 62, 185, 255));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.rotate(prog * 0.45);
+        ctx.strokeStyle = cssArgb(frac * 250, 225, 248, 255);
+        ctx.lineWidth = Math.max(1.5, 4 * frac);
+        for (let i = 0; i < 6; i++) {
+          const a = (i * Math.PI) / 3;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(Math.cos(a) * r * 0.92, Math.sin(a) * r * 0.92);
+          ctx.stroke();
+          // Ice chevron branches
+          const bx = Math.cos(a) * r * 0.58;
+          const by = Math.sin(a) * r * 0.58;
+          for (const d of [-0.65, 0.65]) {
+            ctx.beginPath();
+            ctx.moveTo(bx, by);
+            ctx.lineTo(bx + Math.cos(a + d) * r * 0.28, by + Math.sin(a + d) * r * 0.28);
+            ctx.stroke();
+          }
+        }
+        break;
+      }
+
+      case WeaponId.ACID_GLOB: {
+        // Toxic lime splash crown + dissolving vapor halo
+        const r = R * (0.28 + easeOut * 0.78);
+        const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+        grad.addColorStop(0, cssArgb(frac * 235, 222, 255, 128));
+        grad.addColorStop(0.6, cssArgb(frac * 195, 118, 248, 42));
+        grad.addColorStop(1, cssArgb(0, 42, 168, 24));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Organic splash crown blobs
+        ctx.fillStyle = cssArgb(frac * 225, 148, 255, 58);
+        for (let i = 0; i < 7; i++) {
+          const a = (i / 7) * Math.PI * 2 + ex.seed;
+          const dist = r * (0.45 + 0.35 * Math.sin(ex.seed + i * 2.1));
+          const br = (5 + (i % 3) * 3) * frac + 2;
+          ctx.beginPath();
+          ctx.arc(Math.cos(a) * dist, Math.sin(a) * dist - prog * 12, br, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+
+      case WeaponId.ORBITAL_LASER: {
+        // Traveling horizontal energy rings + ground vaporization dome
+        const r = R * (0.3 + easeOut * 0.85);
+        const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+        grad.addColorStop(0, cssArgb(frac * 255, 255, 255, 255));
+        grad.addColorStop(0.42, cssArgb(frac * 220, 255, 72, 152));
+        grad.addColorStop(1, cssArgb(0, 255, 42, 128));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        for (let i = 0; i < 3; i++) {
+          const ringY = -i * 55 - prog * 160;
+          const rw = R * (0.4 + (i * 0.25 + prog) * 0.4);
+          ctx.strokeStyle = cssArgb(frac * 230, 255, 210, 240);
+          ctx.lineWidth = Math.max(1.2, 4.5 * frac);
+          drawOvalPath(ctx, -rw, ringY - rw * 0.2, rw, ringY + rw * 0.2);
+          ctx.stroke();
+        }
+        break;
+      }
+
+      case WeaponId.TESLA_LIGHTNING: {
+        // Ionized electric sphere + crackling mini-arcs
+        const r = R * (0.25 + easeOut * 0.78);
+        const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+        grad.addColorStop(0, cssArgb(frac * 255, 240, 252, 255));
+        grad.addColorStop(0.5, cssArgb(frac * 195, 72, 218, 255));
+        grad.addColorStop(1, cssArgb(0, 42, 125, 255));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = cssArgb(frac * 255, 210, 248, 255);
+        ctx.lineWidth = Math.max(1.2, 2.8 * frac);
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * Math.PI * 2 + prog * 3.5 + ex.seed;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          const mx = Math.cos(a + 0.25) * r * 0.5;
+          const my = Math.sin(a + 0.25) * r * 0.5;
+          ctx.lineTo(mx, my);
+          ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+          ctx.stroke();
+        }
+        break;
+      }
+
+      case WeaponId.PLASMA_ORB: {
+        // Futuristic cyan-violet torus + rotating plasma arcs
+        const r = R * (0.22 + easeOut * 0.85);
+        const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+        grad.addColorStop(0, cssArgb(frac * 255, 255, 255, 255));
+        grad.addColorStop(0.45, cssArgb(frac * 220, 92, 248, 255));
+        grad.addColorStop(0.8, cssArgb(frac * 175, 138, 82, 255));
+        grad.addColorStop(1, cssArgb(0, 138, 82, 255));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.rotate(prog * 5);
+        ctx.strokeStyle = cssArgb(frac * 245, 215, 252, 255);
+        ctx.lineWidth = Math.max(1.5, 4 * frac);
+        for (let i = 0; i < 3; i++) {
+          const sa = (i * Math.PI * 2) / 3;
+          ctx.beginPath();
+          ctx.arc(0, 0, r * 0.72, sa, sa + 1.15);
+          ctx.stroke();
+        }
+        break;
+      }
+
+      case WeaponId.CHAOS_FIREWORK: {
+        // Kaleidoscopic chrysanthemum petals
+        const r = R * (0.2 + easeOut * 0.92);
+        const palette = [
+          rgb(255, 82, 195),
+          rgb(82, 255, 224),
+          rgb(255, 232, 82),
+          rgb(168, 108, 255),
+          rgb(255, 145, 62),
+        ];
+        ctx.lineCap = 'round';
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2 + prog * 0.4;
+          const col = palette[i % palette.length];
+          ctx.strokeStyle = cssWithAlpha(col, frac * 245);
+          ctx.lineWidth = Math.max(1.4, 4.2 * frac);
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * r * 0.28, Math.sin(a) * r * 0.28);
+          ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r + prog * prog * 18);
+          ctx.stroke();
+          ctx.fillStyle = cssArgb(frac * 255, 255, 255, 255);
+          ctx.beginPath();
+          ctx.arc(Math.cos(a) * r, Math.sin(a) * r + prog * prog * 18, Math.max(1.2, 3.8 * frac), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+
+      case WeaponId.CHAOS_GRENADE: {
+        // Prismatic glitch rings + spinning star burst
+        const r = R * (0.22 + easeOut * 0.9);
+        const cols = [ex.colorA, ex.colorB, rgb(255, 255, 255)];
+        for (let i = 0; i < 3; i++) {
+          const rr = r * (0.45 + i * 0.28);
+          ctx.strokeStyle = cssWithAlpha(cols[i], frac * 240);
+          ctx.lineWidth = Math.max(1.5, (6 - i * 1.5) * frac);
+          ctx.save();
+          ctx.rotate(prog * (i % 2 === 0 ? 5 : -6) + i);
+          drawOvalPath(ctx, -rr, -rr * 0.65, rr, rr * 0.65);
+          ctx.stroke();
+          ctx.restore();
+        }
+        ctx.fillStyle = cssArgb(frac * 235, 255, 255, 255);
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.28, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case WeaponId.RUSSIAN_DOLL: {
+        // Nested concentric matryoshka shells opening outward!
+        const r = R * (0.2 + easeOut * 0.85);
+        for (let i = 0; i < 3; i++) {
+          const rr = r * (0.35 + i * 0.3);
+          ctx.strokeStyle = cssWithAlpha(i % 2 === 0 ? ex.colorA : ex.colorB, frac * 240);
+          ctx.lineWidth = Math.max(1.5, (6.5 - i * 1.5) * frac);
+          ctx.beginPath();
+          ctx.arc(0, 0, rr, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = cssWithAlpha(ex.colorA, frac * 170);
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.32, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case WeaponId.SHRAPNEL_RAIN: {
+        // Sharp metallic radial spike burst
+        const r = R * (0.3 + easeOut * 0.95);
+        ctx.strokeStyle = cssArgb(frac * 250, 245, 250, 255);
+        ctx.lineWidth = Math.max(1.2, 3.2 * frac);
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2 + ex.seed;
+          const len = i % 2 === 0 ? r : r * 0.62;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * len * 0.2, Math.sin(a) * len * 0.2);
+          ctx.lineTo(Math.cos(a) * len, Math.sin(a) * len);
+          ctx.stroke();
+        }
+        ctx.fillStyle = cssArgb(frac * 240, 255, 200, 110);
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.22, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case WeaponId.VOLCANO_MAKER: {
+        // Erupting molten magma geyser cone!
+        const h = R * (0.35 + easeOut * 1.25);
+        const w = R * (0.28 + easeOut * 0.42);
+        const grad = ctx.createLinearGradient(0, 8, 0, -h);
+        grad.addColorStop(0, cssArgb(frac * 255, 255, 242, 120));
+        grad.addColorStop(0.55, cssArgb(frac * 235, 255, 96, 22));
+        grad.addColorStop(1, cssArgb(0, 165, 28, 12));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(-w * 0.42, 8);
+        ctx.quadraticCurveTo(-w * 0.28, -h * 0.6, -w, -h);
+        ctx.lineTo(w, -h);
+        ctx.quadraticCurveTo(w * 0.28, -h * 0.6, w * 0.42, 8);
+        ctx.closePath();
+        ctx.fill();
+
+        const capGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, R * 0.65);
+        capGrad.addColorStop(0, cssArgb(frac * 245, 255, 232, 110));
+        capGrad.addColorStop(1, cssArgb(0, 255, 62, 18));
+        ctx.fillStyle = capGrad;
+        ctx.beginPath();
+        ctx.arc(0, 0, R * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case WeaponId.GROUND_DRILLER: {
+        // Vertical subterranean dirt & golden blast geyser
+        const h = R * (0.3 + easeOut * 1.35);
+        const w = R * (0.25 + easeOut * 0.28);
+        const grad = ctx.createLinearGradient(0, 10, 0, -h);
+        grad.addColorStop(0, cssArgb(frac * 245, 255, 212, 82));
+        grad.addColorStop(0.55, cssArgb(frac * 210, 168, 118, 56));
+        grad.addColorStop(1, cssArgb(0, 92, 62, 34));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(-w * 0.5, 10);
+        ctx.lineTo(-w, -h);
+        ctx.lineTo(w, -h);
+        ctx.lineTo(w * 0.5, 10);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+
+      case WeaponId.TELEPORTER: {
+        // Swirling quantum portal ellipses
+        const rw = R * (0.25 + easeOut * 0.65);
+        const rh = R * (0.45 + easeOut * 0.72);
+        const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, rh);
+        grad.addColorStop(0, cssArgb(frac * 245, 225, 255, 255));
+        grad.addColorStop(0.5, cssWithAlpha(ex.colorA, frac * 175));
+        grad.addColorStop(1, cssWithAlpha(ex.colorB, 0));
+        ctx.fillStyle = grad;
+        drawOvalPath(ctx, -rw, -rh, rw, rh);
+        ctx.fill();
+        ctx.strokeStyle = cssWithAlpha(ex.colorA, frac * 245);
+        ctx.lineWidth = Math.max(1.5, 4.5 * frac);
+        drawOvalPath(ctx, -rw * 0.85, -rh * 0.85, rw * 0.85, rh * 0.85);
+        ctx.stroke();
+        break;
+      }
+
+      case WeaponId.ARC_BOOMERANG: {
+        // Slicing cyan crescent waves radiating outward
+        const r = R * (0.22 + easeOut * 0.88);
+        ctx.strokeStyle = cssWithAlpha(ex.colorA, frac * 245);
+        ctx.lineWidth = Math.max(2, 6 * frac);
+        ctx.lineCap = 'round';
+        for (let i = 0; i < 3; i++) {
+          const sa = ex.seed + prog * 4 + (i * Math.PI * 2) / 3;
+          ctx.beginPath();
+          ctx.arc(0, 0, r * (0.65 + i * 0.16), sa, sa + 1.35);
+          ctx.stroke();
+        }
+        break;
+      }
+
+      case WeaponId.HOMING_MISSILE: {
+        // Military red-gold blast with crisp X crosshair flare
+        const r = R * (0.25 + easeOut * 0.82);
+        const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+        grad.addColorStop(0, cssArgb(frac * 255, 255, 248, 210));
+        grad.addColorStop(0.5, cssArgb(frac * 225, 255, 78, 52));
+        grad.addColorStop(1, cssArgb(0, 220, 32, 22));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = cssArgb(frac * 245, 255, 226, 128);
+        ctx.lineWidth = Math.max(1.5, 4 * frac);
+        for (const a of [0.785, 2.356]) {
+          ctx.beginPath();
+          ctx.moveTo(-Math.cos(a) * r * 1.15, -Math.sin(a) * r * 1.15);
+          ctx.lineTo(Math.cos(a) * r * 1.15, Math.sin(a) * r * 1.15);
+          ctx.stroke();
+        }
+        break;
+      }
+
+      case WeaponId.DIRT_BUILDER: {
+        // Lush earthy mound ring + green growth wave
+        const r = R * (0.3 + easeOut * 0.72);
+        ctx.strokeStyle = cssWithAlpha(ex.colorA, frac * 240);
+        ctx.lineWidth = Math.max(2, 6 * frac);
+        ctx.beginPath();
+        ctx.arc(0, 0, r, Math.PI, 0, false);
+        ctx.stroke();
+        const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 0.8);
+        grad.addColorStop(0, cssWithAlpha(ex.colorA, frac * 165));
+        grad.addColorStop(1, cssWithAlpha(ex.colorB, 0));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.8, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case WeaponId.BOUNCY_BALL:
+      case WeaponId.FROG_HOPPER: {
+        // Neon elastic bounce ripple dome
+        const r = R * (0.28 + easeOut * 0.82);
+        ctx.strokeStyle = cssWithAlpha(ex.colorA, frac * 245);
+        ctx.lineWidth = Math.max(2, 5.5 * frac);
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = cssWithAlpha(ex.colorB, frac * 210);
+        ctx.lineWidth = Math.max(1.2, 3.5 * frac);
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.62, 0, Math.PI * 2);
+        ctx.stroke();
+        break;
+      }
+
+      case WeaponId.IRON_ROLLER: {
+        // Metallic white-gold radial spark dome
+        const r = R * (0.25 + easeOut * 0.85);
+        const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+        grad.addColorStop(0, cssArgb(frac * 255, 255, 252, 232));
+        grad.addColorStop(0.5, cssArgb(frac * 195, 198, 206, 218));
+        grad.addColorStop(1, cssArgb(0, 92, 104, 122));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case WeaponId.LIGHT_MORTAR: {
+        // Crisp tactical blue-white conical blast
+        const r = R * (0.26 + easeOut * 0.78);
+        const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+        grad.addColorStop(0, cssArgb(frac * 255, 248, 252, 255));
+        grad.addColorStop(0.5, cssWithAlpha(ex.colorA, frac * 210));
+        grad.addColorStop(1, cssWithAlpha(ex.colorB, 0));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      default: {
+        // STANDARD, HEAVY_SHELL, CLUSTER_BOMB, TRIPLE_BURST, CARPET_STRIKE, METEOR_SHOWER, NAPALM
+        const r = R * (0.24 + easeOut * 0.86);
+        const grad = ctx.createRadialGradient(0, 0, r * 0.05, 0, 0, r);
+        grad.addColorStop(0, cssArgb(frac * 255, 255, 252, 224));
+        grad.addColorStop(0.38, cssWithAlpha(ex.colorA, frac * 235));
+        grad.addColorStop(0.75, cssWithAlpha(ex.colorB, frac * 175));
+        grad.addColorStop(1, cssWithAlpha(ex.colorB, 0));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Outer scalloped fireball lobes for meaty classic look
+        const lobes = ex.weapon === WeaponId.HEAVY_SHELL ? 7 : 5;
+        ctx.fillStyle = cssWithAlpha(ex.colorA, frac * 165);
+        for (let i = 0; i < lobes; i++) {
+          const a = (i / lobes) * Math.PI * 2 + ex.seed;
+          const dist = r * 0.42;
+          ctx.beginPath();
+          ctx.arc(Math.cos(a) * dist, Math.sin(a) * dist - prog * 10, r * 0.34, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+    }
+
+    ctx.restore();
   }
 
   private drawMuzzleBlast(ctx: CanvasRenderingContext2D, mb: MuzzleBlast): void {
@@ -669,7 +1372,7 @@ export class GameRenderer {
     ctx.restore();
   }
 
-  private drawProjectile(ctx: CanvasRenderingContext2D, p: Projectile): void {
+  private drawProjectile(ctx: CanvasRenderingContext2D, p: Projectile, time: number): void {
     const def = getWeapon(p.weapon);
     if (p.trail.length >= 2) {
       ctx.lineCap = 'round';
@@ -677,7 +1380,10 @@ export class GameRenderer {
         const a = p.trail[i - 1];
         const b = p.trail[i];
         const frac = i / p.trail.length;
-        ctx.strokeStyle = cssWithAlpha(def.colorPrimary, frac * 175);
+        ctx.strokeStyle =
+          p.weapon === WeaponId.CHAOS_FIREWORK || p.weapon === WeaponId.CHAOS_GRENADE
+            ? `hsla(${(i * 28 + time * 260) % 360}, 95%, 65%, ${frac * 0.72})`
+            : cssWithAlpha(def.colorPrimary, frac * 175);
         ctx.lineWidth = p.radius * 1.4 * frac;
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
@@ -685,42 +1391,294 @@ export class GameRenderer {
         ctx.stroke();
       }
     }
-    ctx.fillStyle = cssWithAlpha(def.colorPrimary, 110);
+
+    const r = p.radius;
+    const ang = Math.atan2(p.vy, p.vx);
+    const spin = p.spinAngle ?? time * 9;
+
+    // Soft outer glow halo
+    ctx.fillStyle = cssWithAlpha(def.colorPrimary, 100);
     ctx.beginPath();
-    ctx.arc(p.x, p.y, p.radius * 2.1, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, r * 2.15, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = cssColor(def.colorPrimary);
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(p.x - p.radius * 0.25, p.y - p.radius * 0.25, p.radius * 0.42, 0, Math.PI * 2);
-    ctx.fill();
+
+    ctx.save();
+    ctx.translate(p.x, p.y);
+
+    switch (p.weapon) {
+      case WeaponId.SHRAPNEL_RAIN: {
+        ctx.rotate(ang);
+        ctx.fillStyle = cssColor(def.colorPrimary);
+        ctx.beginPath();
+        ctx.moveTo(r * 2.8, 0);
+        ctx.lineTo(-r * 1.4, -r * 0.55);
+        ctx.lineTo(-r * 2.2, 0);
+        ctx.lineTo(-r * 1.4, r * 0.55);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case WeaponId.ARC_BOOMERANG: {
+        ctx.rotate(spin);
+        ctx.strokeStyle = cssColor(def.colorPrimary);
+        ctx.lineWidth = r * 0.85;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-r * 1.35, -r * 1.25);
+        ctx.quadraticCurveTo(r * 1.65, 0, -r * 1.35, r * 1.25);
+        ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = r * 0.3;
+        ctx.stroke();
+        break;
+      }
+      case WeaponId.HOMING_MISSILE: {
+        ctx.rotate(ang);
+        // Flame tail
+        ctx.fillStyle = 'rgb(255, 198, 62)';
+        ctx.beginPath();
+        ctx.moveTo(-r * 1.2, -r * 0.45);
+        ctx.lineTo(-r * 2.8 - Math.sin(time * 40) * 3, 0);
+        ctx.lineTo(-r * 1.2, r * 0.45);
+        ctx.closePath();
+        ctx.fill();
+        // Missile body + fins
+        ctx.fillStyle = '#e5e7eb';
+        drawRoundRectPath(ctx, -r * 1.2, -r * 0.58, r * 2.3, r * 1.16, r * 0.4);
+        ctx.fill();
+        ctx.fillStyle = cssColor(def.colorPrimary);
+        ctx.beginPath();
+        ctx.moveTo(r * 2.0, 0);
+        ctx.lineTo(r * 0.6, -r * 0.62);
+        ctx.lineTo(r * 0.6, r * 0.62);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case WeaponId.MINI_NUKE:
+      case WeaponId.HEAVY_SHELL:
+      case WeaponId.CARPET_STRIKE: {
+        ctx.rotate(ang);
+        ctx.fillStyle = p.weapon === WeaponId.MINI_NUKE ? 'rgb(42, 42, 52)' : cssColor(def.colorSecondary);
+        drawOvalPath(ctx, -r * 1.35, -r * 0.9, r * 1.35, r * 0.9);
+        ctx.fill();
+        ctx.fillStyle = cssColor(def.colorPrimary);
+        ctx.fillRect(-r * 0.35, -r * 0.85, r * 0.55, r * 1.7);
+        // Fins
+        ctx.fillStyle = cssColor(def.colorSecondary);
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.9, -r * 0.5);
+        ctx.lineTo(-r * 1.85, -r * 1.25);
+        ctx.lineTo(-r * 1.5, 0);
+        ctx.lineTo(-r * 1.85, r * 1.25);
+        ctx.lineTo(-r * 0.9, r * 0.5);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case WeaponId.BLACK_HOLE: {
+        const pulse = 1 + Math.sin(time * 24) * 0.14;
+        ctx.rotate(spin);
+        ctx.strokeStyle = cssColor(def.colorPrimary);
+        ctx.lineWidth = 2.4;
+        drawOvalPath(ctx, -r * 1.75 * pulse, -r * 0.65, r * 1.75 * pulse, r * 0.65);
+        ctx.stroke();
+        ctx.fillStyle = '#090212';
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.95, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#f5d0fe';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        break;
+      }
+      case WeaponId.GROUND_DRILLER: {
+        ctx.rotate(ang);
+        ctx.fillStyle = cssColor(def.colorPrimary);
+        ctx.beginPath();
+        ctx.moveTo(r * 1.9, 0);
+        ctx.lineTo(-r * 1.1, -r * 0.95);
+        ctx.lineTo(-r * 1.1, r * 0.95);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = cssColor(def.colorSecondary);
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.4, -r * 0.65);
+        ctx.lineTo(-r * 0.4, r * 0.65);
+        ctx.moveTo(r * 0.45, -r * 0.42);
+        ctx.lineTo(r * 0.45, r * 0.42);
+        ctx.stroke();
+        break;
+      }
+      case WeaponId.IRON_ROLLER: {
+        ctx.rotate(spin);
+        ctx.fillStyle = cssColor(def.colorSecondary);
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 1.12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = cssColor(def.colorPrimary);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.85, 0);
+        ctx.lineTo(r * 0.85, 0);
+        ctx.moveTo(0, -r * 0.85);
+        ctx.lineTo(0, r * 0.85);
+        ctx.stroke();
+        break;
+      }
+      case WeaponId.CRYO_FREEZE: {
+        ctx.rotate(spin);
+        ctx.fillStyle = cssColor(def.colorPrimary);
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+          const a = (i * Math.PI) / 3;
+          const rr = i % 2 === 0 ? r * 1.45 : r * 0.72;
+          if (i === 0) ctx.moveTo(Math.cos(a) * rr, Math.sin(a) * rr);
+          else ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        break;
+      }
+      case WeaponId.ACID_GLOB: {
+        const wob = 1 + Math.sin(time * 22) * 0.14;
+        ctx.rotate(ang);
+        ctx.fillStyle = cssColor(def.colorPrimary);
+        drawOvalPath(ctx, -r * 1.25 * wob, -r * 0.9, r * 1.35, r * 0.9);
+        ctx.fill();
+        ctx.fillStyle = cssArgb(215, 232, 255, 195);
+        ctx.beginPath();
+        ctx.arc(r * 0.2, -r * 0.28, r * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case WeaponId.PLASMA_ORB:
+      case WeaponId.TESLA_LIGHTNING: {
+        const pulse = 1 + Math.sin(time * 32) * 0.18;
+        ctx.fillStyle = cssColor(def.colorSecondary);
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 1.28 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = cssColor(def.colorPrimary);
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case WeaponId.METEOR_SHOWER:
+      case WeaponId.VOLCANO_MAKER: {
+        ctx.rotate(spin * 0.7);
+        ctx.fillStyle = 'rgb(74, 38, 28)';
+        ctx.beginPath();
+        ctx.moveTo(r * 1.2, 0);
+        ctx.lineTo(r * 0.4, -r * 1.15);
+        ctx.lineTo(-r * 1.05, -r * 0.75);
+        ctx.lineTo(-r * 1.15, r * 0.6);
+        ctx.lineTo(-r * 0.1, r * 1.15);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = cssColor(def.colorPrimary);
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        break;
+      }
+      case WeaponId.TELEPORTER: {
+        ctx.rotate(spin);
+        ctx.strokeStyle = cssColor(def.colorPrimary);
+        ctx.lineWidth = 2.2;
+        ctx.strokeRect(-r * 0.85, -r * 0.85, r * 1.7, r * 1.7);
+        ctx.fillStyle = cssColor(def.colorSecondary);
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.55, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case WeaponId.BOUNCY_BALL:
+      case WeaponId.FROG_HOPPER: {
+        ctx.fillStyle = cssColor(def.colorSecondary);
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 1.12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = cssColor(def.colorPrimary);
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.76, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-r * 0.28, -r * 0.28, r * 0.3, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      default: {
+        ctx.fillStyle = cssColor(def.colorPrimary);
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-r * 0.25, -r * 0.25, r * 0.42, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+    }
+
+    ctx.restore();
   }
 
   private drawBeam(ctx: CanvasRenderingContext2D, b: BeamEffect): void {
     const frac = clamp(b.life / b.maxLife, 0, 1);
     const h = b.bottomY - b.topY;
     ctx.fillStyle = cssWithAlpha(b.color, frac * 120);
-    ctx.fillRect(b.x - b.width * 0.9 * frac, b.topY, b.width * 1.8 * frac, h);
+    ctx.fillRect(b.x - b.width * 0.95 * frac, b.topY, b.width * 1.9 * frac, h);
     ctx.fillStyle = cssWithAlpha(b.color, frac * 240);
-    ctx.fillRect(b.x - b.width * 0.45 * frac, b.topY, b.width * 0.9 * frac, h);
+    ctx.fillRect(b.x - b.width * 0.46 * frac, b.topY, b.width * 0.92 * frac, h);
     ctx.fillStyle = cssArgb(frac * 255, 255, 255, 255);
-    ctx.fillRect(b.x - b.width * 0.16 * frac, b.topY, b.width * 0.32 * frac, h);
+    ctx.fillRect(b.x - b.width * 0.17 * frac, b.topY, b.width * 0.34 * frac, h);
+
+    // Subtle pulsing energy bands descending the beam shaft
+    ctx.strokeStyle = cssArgb(frac * 210, 255, 240, 255);
+    ctx.lineWidth = Math.max(1.2, 3 * frac);
+    for (let y = b.topY + ((1 - frac) * 180) % 90; y < b.bottomY; y += 90) {
+      const w = b.width * (0.72 + frac * 0.35);
+      drawOvalPath(ctx, b.x - w, y - 6, b.x + w, y + 6);
+      ctx.stroke();
+    }
   }
 
   private drawBlackHole(ctx: CanvasRenderingContext2D, bh: BlackHoleEffect, time: number): void {
     const pulse = 1 + Math.sin(time * 18) * 0.08;
-    const r = 92 * pulse;
+    const r = 96 * pulse;
     const grad = ctx.createRadialGradient(bh.x, bh.y, 0, bh.x, bh.y, r);
-    grad.addColorStop(0.28, cssArgb(240, 12, 4, 24));
-    grad.addColorStop(0.56, cssArgb(190, 168, 72, 255));
+    grad.addColorStop(0.26, cssArgb(245, 10, 2, 22));
+    grad.addColorStop(0.54, cssArgb(200, 168, 72, 255));
     grad.addColorStop(1, cssArgb(0, 168, 72, 255));
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(bh.x, bh.y, r, 0, Math.PI * 2);
     ctx.fill();
+
+    // Rotating dual accretion ellipses
+    ctx.save();
+    ctx.translate(bh.x, bh.y);
+    ctx.rotate(time * 2.8);
+    ctx.strokeStyle = cssArgb(215, 232, 168, 255);
+    ctx.lineWidth = 3.2;
+    drawOvalPath(ctx, -56 * pulse, -17 * pulse, 56 * pulse, 17 * pulse);
+    ctx.stroke();
+    ctx.rotate(Math.PI * 0.38);
+    ctx.strokeStyle = cssArgb(165, 138, 72, 255);
+    ctx.lineWidth = 2.4;
+    drawOvalPath(ctx, -46 * pulse, -12 * pulse, 46 * pulse, 12 * pulse);
+    ctx.stroke();
+    ctx.restore();
 
     ctx.fillStyle = '#000000';
     ctx.beginPath();
@@ -744,8 +1702,8 @@ export class GameRenderer {
     for (let i = 1; i < l.points.length; i++) {
       ctx.lineTo(l.points[i].x, l.points[i].y);
     }
-    ctx.strokeStyle = cssWithAlpha(l.color, a / 2);
-    ctx.lineWidth = 12;
+    ctx.strokeStyle = cssWithAlpha(l.color, a * 0.52);
+    ctx.lineWidth = 13;
     ctx.stroke();
     ctx.strokeStyle = cssArgb(a, 240, 252, 255);
     ctx.lineWidth = 3.5;
@@ -755,13 +1713,14 @@ export class GameRenderer {
   private drawFirePools(ctx: CanvasRenderingContext2D, engine: GameEngine): void {
     for (const fp of engine.firePools) {
       const frac = clamp(fp.life / fp.maxLife, 0, 1);
-      ctx.fillStyle = cssArgb(frac * 210, 255, 108, 28);
+      const flick = Math.sin(engine.globalTime * 22 + fp.x * 0.25) * 2.5;
+      ctx.fillStyle = cssArgb(frac * 215, 255, 98, 22);
       ctx.beginPath();
-      ctx.arc(fp.x, fp.y, 9 + frac * 4, 0, Math.PI * 2);
+      ctx.arc(fp.x, fp.y, 9.5 + frac * 4.5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = cssArgb(frac * 235, 255, 228, 80);
+      ctx.fillStyle = cssArgb(frac * 240, 255, 228, 82);
       ctx.beginPath();
-      ctx.arc(fp.x, fp.y - 3, 5 * frac + 2, 0, Math.PI * 2);
+      ctx.arc(fp.x, fp.y - 3 - Math.abs(flick), 5 * frac + 2.2, 0, Math.PI * 2);
       ctx.fill();
     }
   }
